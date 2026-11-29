@@ -3,6 +3,25 @@ export const hostObservationEnabled = cfg => cfg?.socialV2?.economy?.hostObserva
 
 export { daytimeQuiet, activityWakeAllowed, explicitWakeAllowed } from './activity-policy.js';
 
+// 两个窗口共用发送预占记录。retryAfterMs 是没有新增发送时整批最早可发的时间差。
+export function sendQuotaStatus(times, cfg, count, now = Date.now()) {
+  let availableNow = Infinity;
+  let retryAfterMs = 0;
+  for (const [windowMs, limit] of [[60000, Number(cfg?.maxSendPerMinute)], [3600000, Number(cfg?.maxSendPerHour)]]) {
+    if (!(limit > 0)) continue;
+    const recent = times.filter(t => now - t < windowMs);
+    const capacity = Math.floor(limit);
+    availableNow = Math.min(availableNow, Math.max(0, capacity - recent.length));
+    if (count > capacity) retryAfterMs = null;
+    else if (retryAfterMs !== null && recent.length + count > capacity) {
+      recent.sort((a, b) => a - b);
+      const expires = Number(recent[recent.length + count - capacity - 1]) + windowMs;
+      retryAfterMs = Math.max(retryAfterMs, expires - now);
+    }
+  }
+  return { availableNow, retryAfterMs };
+}
+
 // 主动检查通常间隔 30~90 分钟；超过两小时的沉寂不再用于自动补话。
 // 这是主动机会的期限，不删除消息，也不影响显式互动或管理员唤醒。
 export function proactiveContextFresh(st, now = Date.now()) {

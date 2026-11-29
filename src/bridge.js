@@ -38,7 +38,7 @@ import { createSiliconFlowSpeechSynthesizer } from './speech-siliconflow.js';
 import { createSpeechProviderAdmin } from './speech-provider-admin.js';
 import { withSpeechQuality } from './speech-quality.js';
 import { createTokenRoutes, readConversationTokenUsage } from './token-routes.js';
-import { unreadPage, hostObservationEnabled, beginHostObservation, hostObservationActive, proactiveLocalHour, proactiveContextFresh, explicitWakeAllowed, activityWakeAllowed } from './social-economy.js';
+import { sendQuotaStatus, unreadPage, hostObservationEnabled, beginHostObservation, hostObservationActive, proactiveLocalHour, proactiveContextFresh, explicitWakeAllowed, activityWakeAllowed } from './social-economy.js';
 import { restoreMemberMemory, observeMember, appendMemberImpression, editMemberImpression, resolveMember, memberMemoryLabel } from './member-memory.js';
 import { createDashboardApi } from './dashboard.js';
 import { createSpendGuard } from './spend-guard.js';
@@ -5230,14 +5230,7 @@ async function main() {
           const st = getSocialV2State(key);
           const now = Date.now();
           try {
-            const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
-            const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
-            const recentMinute = (st.sendTimes || []).filter((t) => now - t < 60000).length;
-            const recentHour = (st.sendTimes || []).filter((t) => now - t < 3600000).length;
-            if ((maxPerMinute > 0 && recentMinute + messages.length > maxPerMinute) || (maxPerHour > 0 && recentHour + messages.length > maxPerHour)) {
-              sendJson({ ok: false, error: '发送频率超限，请稍后再试' }, 429);
-              return;
-            }
+            if (rejectSendOverQuota(st, sendCfg, messages.length, now, sendJson)) return;
             // 先预占发送额度，避免并发绕过限频
             for (let i = 0; i < messages.length; i++) st.sendTimes.push(now);
             if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
@@ -5372,14 +5365,7 @@ async function main() {
             && finishSeq === readThroughSeqV2(st) && unreadPage(st, { limit: 0, unseenOnly: true }).unseenUnreadCount === 0;
           // 网关确认发送前后都检查，防止误认发送期间抵达的新消息。
           const finishAfterSend = finishRequested && canFinish();
-          const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
-          const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
-          const recentMinute = (st.sendTimes || []).filter((t) => now - t < 60000).length;
-          const recentHour = (st.sendTimes || []).filter((t) => now - t < 3600000).length;
-          if ((maxPerMinute > 0 && recentMinute + messages.length > maxPerMinute) || (maxPerHour > 0 && recentHour + messages.length > maxPerHour)) {
-            sendJson({ ok: false, error: '发送频率超限，请稍后再试' }, 429);
-            return;
-          }
+          if (rejectSendOverQuota(st, sendCfg, messages.length, now, sendJson)) return;
           // 先预占发送额度，避免并发绕过限频
           for (let i = 0; i < messages.length; i++) st.sendTimes.push(now);
           if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
@@ -5474,14 +5460,7 @@ async function main() {
           const st = getSocialV2State(key);
           const sendCfg = cfg.socialV2?.send ?? {};
           const now = Date.now();
-          const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
-          const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
-          const recentMinute = (st.sendTimes || []).filter((t) => now - t < 60000).length;
-          const recentHour = (st.sendTimes || []).filter((t) => now - t < 3600000).length;
-          if ((maxPerMinute > 0 && recentMinute + 1 > maxPerMinute) || (maxPerHour > 0 && recentHour + 1 > maxPerHour)) {
-            sendJson({ ok: false, error: '发送频率超限，请稍后再试' }, 429);
-            return;
-          }
+          if (rejectSendOverQuota(st, sendCfg, 1, now, sendJson)) return;
           st.sendTimes.push(now);
           if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
           // 成员校验是异步的（要问 OneBot）；期间操作者可能切模式/改白名单/开静默。
@@ -5864,14 +5843,7 @@ async function main() {
           const now = Date.now();
           try {
             const st = getSocialV2State(key);
-            const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
-            const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
-            const recentMinute = (st.sendTimes || []).filter((t) => now - t < 60000).length;
-            const recentHour = (st.sendTimes || []).filter((t) => now - t < 3600000).length;
-            if ((maxPerMinute > 0 && recentMinute + 1 > maxPerMinute) || (maxPerHour > 0 && recentHour + 1 > maxPerHour)) {
-              sendJson({ ok: false, error: '发送频率超限，请稍后再试' }, 429);
-              return;
-            }
+            if (rejectSendOverQuota(st, sendCfg, 1, now, sendJson)) return;
             st.sendTimes.push(now);
             if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
             const sent = await sendStickerV2(key, stickerId, {
@@ -6998,14 +6970,7 @@ async function main() {
           const st = getSocialV2State(key);
           const now = Date.now();
           try {
-            const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
-            const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
-            const recentMinute = (st.sendTimes || []).filter((t) => now - t < 60000).length;
-            const recentHour = (st.sendTimes || []).filter((t) => now - t < 3600000).length;
-            if ((maxPerMinute > 0 && recentMinute + 1 > maxPerMinute) || (maxPerHour > 0 && recentHour + 1 > maxPerHour)) {
-              sendJson({ ok: false, error: '发送频率超限，请稍后再试' }, 429);
-              return;
-            }
+            if (rejectSendOverQuota(st, sendCfg, 1, now, sendJson)) return;
             st.sendTimes.push(now);
             if (st.sendTimes.length > 500) st.sendTimes = st.sendTimes.slice(-500);
             const sentMessages = await sendMessagesV2(key, [message], [], actualReplyToMessageId, atUserId);
@@ -7986,6 +7951,17 @@ async function main() {
       }
     }
     return delays;
+  }
+
+  function rejectSendOverQuota(st, sendCfg, count, now, sendJson) {
+    const { availableNow, retryAfterMs } = sendQuotaStatus(st.sendTimes || [], sendCfg, count, now);
+    if (count <= availableNow) return false;
+    const delay = retryAfterMs === null ? '本批超过单个窗口上限，原样等待也无法发送。'
+      : `按当前记录，这批最快约 ${Math.ceil(retryAfterMs / 1000)} 秒后可发。`;
+    const hint = availableNow > 0 ? '需要立即回复可合成一条。' : '本轮不要重复试发或轮询额度。';
+    sendJson({ ok: false, availableNow, retryAfterMs,
+      error: `发送频率超限，本批未发送，当前可发 ${availableNow} 条。${delay}${hint}` }, 429);
+    return true;
   }
 
   function sendMessagesV2(key, messages, delays, replyToMessageId, atUserId = null) {
@@ -10291,22 +10267,9 @@ async function main() {
     const memoryLine = memoryText ? `【近期记忆线索】\n${memoryText}\n\n` : '';
     // 注意：黑话表不在这里注入，deliverPromptNow 的 withSlangContext 会统一注入，
     // 避免唤醒 prompt 出现两份黑话表。
-    const participationText = formatParticipationV2(st);
-    const participationLine = participationText ? `${participationText}\n\n` : '';
     const antiAiLine = `【群友语气】自然简短，可以吐槽、接梗或明确说不知道；先回应当前意思，不为了像真人而答非所问，少用推销套话。\n\n${CONVERSATION_HINT}\n\n`;
-    const stickerCfg = cfg.socialV2?.sticker ?? {};
-    const stickerLine = stickerCfg.enabled !== false && stickerCfg.includeInPrompt !== false
-      ? `${buildStickerStrategyHint()}\n${buildStickerContext(stickerEntries, stickerCfg.promptMaxStickers ?? 8)}\n\n`
-      : '';
-    const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
-    const proactiveLine = cfg.socialV2?.wake?.directOnly === true
-      ? '【当前参与规则】仅回应私聊、真正@你、叫你的名字或引用你的消息；不主动插话、开话题或发拍拍。一次回复尽量合成一条，遵守发送限额，失败不连续重发。\n\n'
-      : '【积极性】不要习惯性潜水：群里有你能接的话题就主动参与，偶尔插一句别人的话题也很正常；只有确实没话可说、对方已明确结束、或长时间没人说话时才潜水。\n\n';
     const replyTiming = replyTimingV2(st);
-    const replyLine = `【首回复节奏】先处理已有消息，完整的问题及时回答。需要确认对方是否继续补充时，用 qq_wait_for_messages(purpose="reply", quietMs=${replyTiming.quietMs})；从最后来信计时，合批和读提示词的耗时也算，目前还差约 ${Math.ceil(replyTiming.remainingQuietMs / 1000)} 秒静默。已安静够久可直接回，工具也会立即返回并补上思考期间的新消息。只有明确没说完、你确实要等下文时，才用普通 messages 长等待。\n\n`;
-    const preSleepLine = hostObservationEnabled(cfg)
-      ? `【宿主观察】处理完已有消息后，用 qq_wait_for_messages(purpose="messages") 把后续监听交给宿主。handedOff=true 表示已安全确认展示水位、保留唤醒条件；立即结束回合，不再等待、重复读取或设置唤醒。handedOff=false 时先处理返回的新消息。宿主观察到期不主动投喂模型，新来私聊、@及短时间接话才唤醒。\n\n`
-      : `【沉睡前强制等待】这是决定潜水收尾时的步骤，不是首回复的前置条件。除非对方明确说“不聊了/晚安/下了/拜拜”等结束语，否则每次设置潜水/下一次唤醒前，必须先调用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成一次沉睡前观察；回复前 purpose="reply" 的短静默不能代替这次完整观察。若 ${Math.round(preSleepMs / 60000)} 分钟内没人说话，返回 preSleepWaitSatisfied=true，可以设置下一次唤醒并沉睡；若期间有人发新消息，先查看返回的 newMessages——判断不需要你参与就可以直接沉睡，若你选择参与回复，则下次想睡时需要重新等待观察窗口。如果返回里带 preSleepWaitRemainingMs，就按剩余时间继续等待。\n\n`;
+    const replyLine = `【首回复节奏】先处理已有消息，完整的问题及时回答。需要确认对方是否继续补充时，用 qq_wait_for_messages(purpose="reply", quietMs=${replyTiming.quietMs})；从最后来信计时，合批和读提示词的耗时也算，目前还差约 ${Math.ceil(replyTiming.remainingQuietMs / 1000)} 秒静默。已安静够久可直接回，工具也会立即返回并补上思考期间的新消息。${hostObservationEnabled(cfg) ? '想等下一条消息时，用 messages 移交监听。' : '只有明确没说完、你确实要等下文时，才用普通 messages 长等待。'}\n\n`;
     const lastMsg = [...(Array.isArray(st.recentMessages) ? st.recentMessages : [])].reverse().find((m) => m && !m.isSelf);
     const lastAiMin = st.lastAiReplyAt ? Math.max(0, Math.round((Date.now() - Number(st.lastAiReplyAt)) / 60000)) : null;
     const statusBits = [`未读 ${(st.unread || []).length} 条`];
@@ -10316,6 +10279,29 @@ async function main() {
     if (lastAiMin != null) statusBits.push(`你上次发言 ${lastAiMin} 分钟前`);
     const usageHint = v2ToolEnabled('socialState') ? '需要查询自己的 Token 消耗时，调用 qq_social_state 读取 tokenUsage：只代表本会话已记录累计，不能当作今日用量或全账号用量；费用是估算，未结算请求可能未计入。只在需要时查，available=false 时说明暂无可用记录，不猜数字。\n\n' : '';
     const statusLine = `【此刻状态】${statusBits.join('；')}\n\n${usageHint}`;
+    const speechLine = voiceCfg().enabled && voiceCfg().dynamicText && v2ToolEnabled('sendVoice') ? '【语音】当前新消息带[语音转写]或对方明确要求语音时，优先用 qq_send_voice(text=简短回复)；普通文字仍用文字。不用先列语音库。转写失败不可猜内容，请对方改发文字。合成失败可退回文字；发送结果不明时不要重复发送。\n\n' : '';
+    if (key.startsWith('private:') && reason === 'private' && hostObservationEnabled(cfg)
+        && v2ToolEnabled('waitMessages') && v2ToolEnabled('markRead') && v2ToolEnabled('sendMessage')) {
+      const quota = sendQuotaStatus(st.sendTimes || [], cfg.socialV2?.send, 1);
+      let quotaHint = '';
+      if (quota.availableNow === 1) quotaHint = '当前只剩一条发送额度，把答复合在一条里。';
+      if (quota.availableNow === 0) quotaHint = '当前发送额度已满，本轮避免连续试发。';
+      return speechLine + roleLine + identityLine + tokenLine + antiAiLine + memoryLine + replyLine + statusLine + quotaHint
+        + `【当前会话】${key}\n【私聊】直接回应对方当前的问题，引用和图片按实际消息核对。最后一条文字回复用 qq_send_message，附 finishThroughSeq=已处理的 readThroughSeq。返回 handedOff=true 即结束；若为 false，文字已发，继续用 qq_wait_for_messages(purpose="messages") 检查补充。还要发语音、表情或继续办事时，先不附这个参数。`;
+    }
+    const participationText = formatParticipationV2(st);
+    const participationLine = participationText ? `${participationText}\n\n` : '';
+    const stickerCfg = cfg.socialV2?.sticker ?? {};
+    const stickerLine = stickerCfg.enabled !== false && stickerCfg.includeInPrompt !== false
+      ? `${buildStickerStrategyHint()}\n${buildStickerContext(stickerEntries, stickerCfg.promptMaxStickers ?? 8)}\n\n`
+      : '';
+    const preSleepMs = Math.max(0, Number(cfg.socialV2?.wake?.preSleepWaitMs) || 300000);
+    const proactiveLine = cfg.socialV2?.wake?.directOnly === true
+      ? '【当前参与规则】仅回应私聊、真正@你、叫你的名字或引用你的消息；不主动插话、开话题或发拍拍。一次回复尽量合成一条，遵守发送限额，失败不连续重发。\n\n'
+      : '【积极性】不要习惯性潜水：群里有你能接的话题就主动参与，偶尔插一句别人的话题也很正常；只有确实没话可说、对方已明确结束、或长时间没人说话时才潜水。\n\n';
+    const preSleepLine = hostObservationEnabled(cfg)
+      ? `【宿主观察】处理完已有消息后，用 qq_wait_for_messages(purpose="messages") 把后续监听交给宿主。handedOff=true 表示已安全确认展示水位、保留唤醒条件；立即结束回合，不再等待、重复读取或设置唤醒。handedOff=false 时先处理返回的新消息。宿主观察到期不主动投喂模型，新来私聊、@及短时间接话才唤醒。\n\n`
+      : `【沉睡前强制等待】这是决定潜水收尾时的步骤，不是首回复的前置条件。除非对方明确说“不聊了/晚安/下了/拜拜”等结束语，否则每次设置潜水/下一次唤醒前，必须先调用 qq_wait_for_messages(timeoutMs=${preSleepMs}) 完成一次沉睡前观察；回复前 purpose="reply" 的短静默不能代替这次完整观察。若 ${Math.round(preSleepMs / 60000)} 分钟内没人说话，返回 preSleepWaitSatisfied=true，可以设置下一次唤醒并沉睡；若期间有人发新消息，先查看返回的 newMessages——判断不需要你参与就可以直接沉睡，若你选择参与回复，则下次想睡时需要重新等待观察窗口。如果返回里带 preSleepWaitRemainingMs，就按剩余时间继续等待。\n\n`;
     const wc = st.wakeConfig || {};
     const wcTr = wc.triggers || {};
     const wcMode = wc.mode === 'active' ? '活跃' : '潜水';
@@ -10336,12 +10322,6 @@ async function main() {
     // 后续唤醒不再带它 —— 那时它已经在这条 DSH 会话的上下文里了。
     const initialPromptText = reason === 'bootstrap' ? formatInitialPromptV2(key) : '';
     const initialPromptLine = initialPromptText ? `${initialPromptText}\n\n` : '';
-    const speechLine = voiceCfg().enabled && voiceCfg().dynamicText && v2ToolEnabled('sendVoice') ? '【语音】当前新消息带[语音转写]或对方明确要求语音时，优先用 qq_send_voice(text=简短回复)；普通文字仍用文字。不用先列语音库。转写失败不可猜内容，请对方改发文字。合成失败可退回文字；发送结果不明时不要重复发送。\n\n' : '';
-    if (key.startsWith('private:') && reason === 'private' && hostObservationEnabled(cfg)
-        && v2ToolEnabled('waitMessages') && v2ToolEnabled('markRead') && v2ToolEnabled('sendMessage')) {
-      return speechLine + roleLine + identityLine + tokenLine + antiAiLine + memoryLine + replyLine + statusLine
-        + '【私聊】直接回应对方当前的问题，引用和图片按实际消息核对。最后一条文字回复用 qq_send_message，附 finishThroughSeq=已处理的 readThroughSeq。返回 handedOff=true 即结束；若为 false，文字已发，继续用 qq_wait_for_messages(purpose="messages") 检查补充。还要发语音、表情或继续办事时，先不附这个参数。';
-    }
     const base = speechLine + roleLine + identityLine + SPEAKER_HINT + '\n\n' + THREAD_HINT + '\n\n' + tokenLine + initialPromptLine + antiAiLine + proactiveLine + stickerLine + replyLine + statusLine + wakeLine + memoryLine + participationLine + preSleepLine;
     const closingAction = hostObservationEnabled(cfg)
       ? 'qq_wait_for_messages(purpose="messages") 移交监听；handedOff=true 时立即结束回合'

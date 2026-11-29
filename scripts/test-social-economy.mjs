@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { test } from 'node:test';
 import { bridgeHarness } from './audit-bridge-harness.mjs';
-import { unreadPage, beginHostObservation, hostObservationActive } from '../src/social-economy.js';
+import { unreadPage, beginHostObservation, hostObservationActive, sendQuotaStatus } from '../src/social-economy.js';
 import * as policy from '../src/social-economy.js';
 
 test('主动机会不能对八小时前的图片补话，也不擅自删除未读和记忆',async()=>{
@@ -64,6 +64,43 @@ async function fixture(run, { key = 'group:456', globals = {} } = {}) {
   try { await run({ h, key, st, request, append }); }
   finally { await new Promise(resolve => server.close(resolve)); await h.close(); }
 }
+
+test('实际投递的私聊提示包含工具所需的会话标识和当前等待方式', () => fixture(async ({ h, key, st, append }) => {
+  append('还有一件事'); await h.sendWakePromptV2(key, 'private');
+  const prompt = h.calls.prompts.at(-1).content[0].text;
+  assert.ok(prompt.includes(key));
+  assert.ok(prompt.includes(st.agentToken));
+  assert.match(prompt, /purpose="reply"/);
+  assert.doesNotMatch(prompt, /普通 messages 长等待/);
+  h.cfg.socialV2.economy.hostObservation = false;
+  assert.match(h.buildWakePromptV2(key, 'private'), /普通 messages 长等待/);
+}, { key: 'private:123' }));
+
+test('整批发送须同时等到分钟和小时窗口腾出足够额度', () => {
+  const now = 4000000;
+  const limits = { maxSendPerMinute: 2, maxSendPerHour: 3 };
+  const times = [now - 10000, now - 100000, now - 50000, now - 3600000];
+  assert.deepEqual(sendQuotaStatus(times, limits, 2, now), { availableNow: 0, retryAfterMs: 3550000 });
+  assert.equal(sendQuotaStatus(times, limits, 4, now).retryAfterMs, null);
+  assert.deepEqual(sendQuotaStatus(times, limits, 2, now + 3550000), { availableNow: 2, retryAfterMs: 0 });
+  assert.equal(sendQuotaStatus(times, {}, 8, now).availableNow, Infinity);
+});
+
+test('私聊发送限频时保留未读和额度，并告知恢复时间', () => fixture(async ({ h, key, st, request, append }) => {
+  h.cfg.socialV2.send.maxSendPerMinute = 1;
+  h.cfg.socialV2.send.maxSendPerHour = 0;
+  append('问题'); await h.sendWakePromptV2(key, 'private');
+  const sent = Date.now() - 5000;
+  st.sendTimes = [sent];
+  const result = await request('send-message', { messages: '回答', finishThroughSeq: st.lastUnreadSeq });
+  assert.equal(result.status, 429);
+  assert.equal(result.body.availableNow, 0);
+  assert.ok(result.body.retryAfterMs > 50000 && result.body.retryAfterMs <= 55000);
+  assert.match(result.body.error, /本批未发送.*不要重复试发/);
+  assert.deepEqual(st.sendTimes, [sent]);
+  assert.equal(st.unread.length, 1);
+  assert.equal(h.markReadCalledKeys.has(key), false);
+}, { key: 'private:123' }));
 
 test('私聊最终文字回复随成功回执移交，后来的新消息仍可唤醒', () => fixture(async ({ h, key, st, request, append }) => {
   append('问题'); await h.sendWakePromptV2(key, 'private');
