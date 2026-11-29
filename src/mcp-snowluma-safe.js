@@ -766,16 +766,20 @@ if (cfg.socialV2?.tools?.sendPoke !== false) {
   );
 }
 
+const hostObservation = cfg.socialV2?.economy?.hostObservation === true;
 server.tool(
   'qq_wait_for_messages',
-  (cfg.socialV2?.economy?.hostObservation === true ? '【宿主接管已开启】messages用途先返回未提供的新消息；没有新内容则handedOff=true、shouldEndTurn=true，立即结束回合，不再等待/读取/设置唤醒。程序监听后续消息，无新消息不为等回复轮询模型。reply用途仍是回复前短静默。以下观察时长说明仅适用于未启用宿主接管的传统等待。' : '') + '等待分两种用途。首答前已读消息、只想确认有没有补充：用 purpose="reply"，按最后来信时间补足 quietMs 静默，已安静足够就立即返回；读取/思考时新到的消息也会返回，新消息重算静默。timeoutMs 是最长预算，不要求等满；预算到但 quiet=false 不代表对方已说完。此用途绝不代替沉睡前观察。等对方继续说、等回复或睡前观察：用默认 purpose="messages"；先等新消息，收到后才按 quietMs 等静默，没有新消息会等到 timeoutMs，单传 quietMs 不会缩短总等待。静默上限与下限以后台配置为准。返回 interruptedByDirectMessage=true 表示新私聊、@、叫名或引用打断了等待，应先处理 newMessages，不必继续等静默。直接看 newMessages、unreadCount 和 readThroughSeq，返回消息无需重复查询；仍有未展示未读才补读。决定潜水/收尾时才用默认用途并采用后台推荐的 preSleepWaitMs 完成沉睡前观察，不把观察放在首答之前，也不自行增加时长。全程无人说话返回 preSleepWaitSatisfied=true；观察期间来了新消息返回 preSleepWaitObserved=true，读后不需参与可收尾，参与回复则下次收尾重新观察。preSleepWaitRemainingMs 仅供准备收尾时参考。',
+  (hostObservation
+    ? '宿主监听已开启。默认 messages 立即交接：有未展示消息先处理 newMessages，handedOff=true 即结束回合。私聊最终文字已用 finishThroughSeq 交接成功时，无需再调用本工具。'
+    : '默认 messages 等待后续来信，到达 minNewMessages 后再计 quietMs；无人发言可等到 timeoutMs。准备潜水时采用推荐 preSleepWaitMs，检查 preSleepWaitSatisfied 或 preSleepWaitObserved；观察中回复后需重新观察。')
+  + '对方可能还没说完时用 reply，按最后来信补足短静默，超时且 quiet=false 表示尚未安静。被直接叫到或收到补充时先处理 newMessages，用 readThroughSeq 确认已展示水位。',
   {
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
-    purpose: z.enum(['messages', 'reply']).optional().describe('默认 messages：等新消息/回复/睡前观察；reply：回复前短静默，计入最后来信后已过去的时间，绝不授予睡前观察资格'),
-    timeoutMs: z.number().optional().describe('等待硬预算毫秒数，上下限以后台配置为准；reply 达到静默或被直接叫到时立即返回；沉睡前观察用 messages 并传后台推荐的 preSleepWaitMs'),
-    minNewMessages: z.number().optional().describe('仅 messages 用途：至少等到多少条新消息才进入静默窗口，默认 1；reply 用途会忽略它'),
-    quietMs: z.number().optional().describe('静默窗口毫秒数，使用 qq_get_prompt 返回的 replyTiming.quietMs；reply 从最后来信开始计时，messages 只在等到新消息后计时；上下限以后台配置为准')
+    purpose: z.enum(['messages', 'reply']).optional().describe(hostObservation ? 'messages 移交监听（默认）；reply 回复前短静默' : 'messages 等后续消息（默认）；reply 回复前短静默，不计入沉睡观察'),
+    timeoutMs: z.number().optional().describe(hostObservation ? 'reply 最长等待毫秒数；移交监听时忽略' : '最长等待毫秒数，上下限以后台配置为准'),
+    minNewMessages: z.number().optional().describe(hostObservation ? '宿主接管时忽略' : 'messages 开始静默前至少收到的消息数，默认 1'),
+    quietMs: z.number().optional().describe(hostObservation ? '仅 reply：采用推荐的 replyTiming.quietMs' : '静默毫秒数；reply 从最后来信计时，messages 从新消息到达计时')
   },
   async ({ key, token, purpose, timeoutMs, minNewMessages, quietMs }) => {
     try {
@@ -784,7 +788,7 @@ server.tool(
       const data = await agentApiLongPoll('/api/socialV2/wait', {
         method: 'POST',
         body: JSON.stringify({ key, purpose, timeoutMs, minNewMessages, quietMs,
-          ...(purpose !== 'reply' && cfg.socialV2?.economy?.hostObservation === true ? { handoff: true } : {}) }),
+          ...(purpose !== 'reply' && hostObservation ? { handoff: true } : {}) }),
         headers: { 'x-agent-token': token },
         timeoutMs: Math.min(725000, (Number(timeoutMs) || 30000) + Math.max(Number(quietMs) || 0, 10000) + 20000)
       });

@@ -76,15 +76,14 @@ test('empty searches are rejected without calling the transport', async () => {
  * 用假 transport 加载 mcp-snowluma-safe.js，拿到它的工具回调。
  * 只需要把 fetch（桥接 API / OneBot HTTP）、http（长轮询）、McpServer、zod、两个本地纯模块塞进上下文。
  */
-function loadSnowlumaTools(fetchImpl, fixtureConfig = null, httpImpl = null) {
-  const tools = new Map();
+function loadSnowlumaTools(fetchImpl, fixtureConfig = null, httpImpl = null, tools = new Map()) {
   // vm 里没有 ESM 的 import.meta，把模块顶部的 __dirname 推导整段替换成固定值。
   const source = fs.readFileSync(new URL('../src/mcp-snowluma-safe.js', import.meta.url), 'utf8')
     .replace(/^import .*;\r?\n/gm, '')
     .replace("const __dirname = path.dirname(fileURLToPath(import.meta.url));", "const __dirname = '/fixture/src';")
     .replace('await server.connect(new StdioServerTransport());', 'server.connect(new StdioServerTransport());');
   class McpServer {
-    constructor() { this.tool = (name, description, schema, callback) => tools.set(name, { schema, callback }); }
+    constructor() { this.tool = (name, description, schema, callback) => tools.set(name, { description, schema, callback }); }
     connect() {}
   }
   const fixtureFs = fixtureConfig === null ? fs : {
@@ -126,6 +125,18 @@ function loadSnowlumaTools(fetchImpl, fixtureConfig = null, httpImpl = null) {
 // 回归（issue #24）：`qq_wait_for_messages` 以前走全局 fetch（undici 自带 300s headersTimeout），
 // 而沉睡前观察的预算就是 300s —— 第 301 秒必然 `fetch failed`，桥接侧却还在跑满预算占着
 // activeWaits，AI 只能重试烧 token。现在必须走 node:http 长轮询（没有默认响应超时）。
+test('等待工具只向模型说明当前模式的收尾方式', () => {
+  for (const hostObservation of [false, true]) {
+    const tools = new Map();
+    loadSnowlumaTools(null, { socialV2: { economy: { hostObservation } } }, null, tools);
+    const { description, schema } = tools.get('qq_wait_for_messages');
+    assert.equal(description.includes('finishThroughSeq'), hostObservation);
+    assert.equal(description.includes('preSleepWaitSatisfied'), !hostObservation);
+    assert.equal(schema.timeoutMs.description.includes('移交监听时忽略'), hostObservation);
+    assert.match(description, /newMessages/);
+  }
+});
+
 test('qq_wait_for_messages uses the node:http long-poll channel, not fetch', async () => {
   const { EventEmitter } = await import('node:events');
   const { PassThrough } = await import('node:stream');

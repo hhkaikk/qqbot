@@ -44,6 +44,8 @@ test('snapshots are optional, partial snapshots require reading, and watermarks 
 });
 
 test('one closing action can acknowledge the read watermark after the full observation', () => {
+  assert.match(prefix, /qq_send_message[^。]*finishThroughSeq=已处理的 readThroughSeq/);
+  assert.match(prefix, /发送返回 handedOff=true 就结束[^。]*文字已发，勿重发/);
   assert.match(prefix, /qq_mark_read\(throughSeq=/);
   assert.match(prefix, /qq_set_wake_config\(config=[^)]*throughSeq=/);
   assert.match(prefix, /不需先 mark_read/);
