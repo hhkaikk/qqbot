@@ -43,11 +43,11 @@ test('准备模型期间过期的主动机会也不会继续投递',async()=>{
  }finally{await h.close();}
 });
 
-async function fixture(run) {
-  const h = await bridgeHarness({ config: { socialV2: { economy: { hostObservation: true, followupWindowMs: 30000 },
+async function fixture(run, { key = 'group:456', globals = {} } = {}) {
+  const h = await bridgeHarness({ globals, config: { socialV2: { economy: { hostObservation: true, followupWindowMs: 30000 },
     proactive: { enabled: false }, sticker: { enabled: false } } } });
   h.setMode('reserved2');
-  const key = 'group:456', st = h.getSocialV2State(key);
+  const st = h.getSocialV2State(key);
   const server = h.startConsoleServer();
   if (!server.listening) await new Promise(resolve => server.once('listening', resolve));
   const request = (route, body, headers = {}) => new Promise((resolve, reject) => {
@@ -64,6 +64,58 @@ async function fixture(run) {
   try { await run({ h, key, st, request, append }); }
   finally { await new Promise(resolve => server.close(resolve)); await h.close(); }
 }
+
+test('私聊最终文字回复随成功回执移交，后来的新消息仍可唤醒', () => fixture(async ({ h, key, st, request, append }) => {
+  append('问题'); await h.sendWakePromptV2(key, 'private');
+  const cursor = st.lastUnreadSeq;
+  const result = await request('send-message', { messages: '回答', finishThroughSeq: cursor });
+  assert.equal(result.body.sent, 1);
+  assert.equal(result.body.shouldEndTurn, true);
+  assert.equal(h.markReadCalledKeys.has(key), true);
+  assert.equal(st.unread.length, 0);
+  append('再问一句');
+  assert.equal(st.unread.length, 1);
+  assert.equal(h.evaluateWakeTriggerV2(key, st, {}, 'private', '再问一句', '再问一句', false), 'private');
+}, { key: 'private:123' }));
+
+test('网关回执前到达的新消息不会被最终回复确认', async () => {
+  let duringSend;
+  await fixture(async ({ h, key, st, request, append }) => {
+    append('第一句'); await h.sendWakePromptV2(key, 'private');
+    duringSend = () => append('补充');
+    const result = await request('send-message', { messages: '回答', finishThroughSeq: st.lastUnreadSeq });
+    assert.equal(result.body.sent, 1);
+    assert.equal(result.body.handedOff, false);
+    assert.equal(h.markReadCalledKeys.has(key), false);
+    const followup = await request('wait', { handoff: true });
+    assert.deepEqual(followup.body.newMessages.map(m => m.plain), ['补充']);
+  }, { key: 'private:123', globals: { fetch: async () => {
+    duringSend();
+    return { ok: true, json: async () => ({ status: 'ok', retcode: 0, data: { message_id: 12 } }) };
+  } } });
+});
+
+test('发送失败保留未读，不确认收尾', () => fixture(async ({ h, key, st, request, append }) => {
+  append('问题'); await h.sendWakePromptV2(key, 'private');
+  const result = await request('send-message', { messages: '回答', finishThroughSeq: st.lastUnreadSeq });
+  assert.equal(result.status, 500);
+  assert.equal(st.unread.length, 1);
+  assert.equal(h.markReadCalledKeys.has(key), false);
+}, { key: 'private:123', globals: { fetch: async () => { throw new Error('fixture gateway unavailable'); } } }));
+
+test('中途发言、错误水位、关闭移交和群聊照常发送且不自动收尾', async () => {
+  for (const key of ['private:123', 'group:456']) await fixture(async ({ h, st, request, append }) => {
+    append('问题'); await h.sendWakePromptV2(key, key.startsWith('private:') ? 'private' : 'question');
+    for (const extra of [{}, { finishThroughSeq: st.lastUnreadSeq + 1 }, { finishThroughSeq: st.lastUnreadSeq }]) {
+      if (extra.finishThroughSeq === st.lastUnreadSeq && key.startsWith('private:')) h.cfg.socialV2.tools.markRead = false;
+      const result = await request('send-message', { messages: '回答', ...extra });
+      assert.equal(result.body.sent, 1);
+      assert.ok(!result.body.handedOff);
+      assert.equal(st.unread.length, 1);
+      assert.equal(h.markReadCalledKeys.has(key), false);
+    }
+  }, { key });
+});
 
 test('精确展示收据不能越过未展示缺口，历史复查仍完整', () => {
   const st = { unread: [1, 2, 3].map(seq => ({ seq })), modelSeenSeqs: new Set([3]) };

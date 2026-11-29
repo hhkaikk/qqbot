@@ -5362,6 +5362,16 @@ async function main() {
           // 先做发送频率检查并预占额度，再解析引用目标，避免未限流的引用查询打爆 OneBot。
           const st = getSocialV2State(key);
           const now = Date.now();
+          const finishSeq = body.finishThroughSeq;
+          const finishRequested = kind === 'private' && finishSeq !== undefined;
+          const canFinish = () => hostObservationEnabled(cfg) && cfg.socialV2?.enabled !== false
+            && !socialV2.paused && currentMode === 'reserved2' && socialV2.conversations.get(key) === st
+            && v2ToolEnabled('waitMessages') && v2ToolEnabled('markRead')
+            && agentTokenOk(key, req.headers['x-agent-token']) && v2SessionAllowed(key)
+            && Number.isSafeInteger(finishSeq) && finishSeq > 0 && finishSeq === st.lastUnreadSeq
+            && finishSeq === readThroughSeqV2(st) && unreadPage(st, { limit: 0, unseenOnly: true }).unseenUnreadCount === 0;
+          // 网关确认发送前后都检查，防止误认发送期间抵达的新消息。
+          const finishAfterSend = finishRequested && canFinish();
           const maxPerMinute = Number(sendCfg.maxSendPerMinute) || 0;
           const maxPerHour = Number(sendCfg.maxSendPerHour) || 0;
           const recentMinute = (st.sendTimes || []).filter((t) => now - t < 60000).length;
@@ -5399,11 +5409,17 @@ async function main() {
             saveSocialV2State();
             log(`[reserved2] 工具统一发送 ${key}: 成功 ${sentMessages.length}/${messages.length} 条`);
             appendActivity(`${key} [reserved2] 工具统一发送：成功 ${sentMessages.length}/${messages.length} 条`);
-            if (sentMessages.length > 0) scheduleReplyCheckV2(key);
+            let closing;
+            if (finishAfterSend && canFinish()) {
+              closing = finishHostObservationV2(key, st);
+            } else {
+              if (sentMessages.length > 0) scheduleReplyCheckV2(key);
+              if (finishRequested) closing = { handedOff: false, hint: '文字已发送，请按正常流程处理未读和收尾，无需重发。' };
+            }
             const burstHint = messages.length >= 3 ? '你已经连发了多条，确认是必要的吗？真人很少一口气补完。' : undefined;
             const spaceWarn = findCjkSpaceWarning(messages);
             const splitWarn = findSplitBoundaryWarning(messages);
-            sendJson({ ok: true, key, sent: sentMessages.length, failed: messages.length - sentMessages.length, delays, quoted: quotedInfo, ...(burstHint ? { hint: burstHint } : {}), ...(spaceWarn ? { warn: spaceWarn } : {}), ...(splitWarn ? { splitWarn } : {}) });
+            sendJson({ ok: true, key, sent: sentMessages.length, failed: messages.length - sentMessages.length, delays, quoted: quotedInfo, ...(burstHint ? { hint: burstHint } : {}), ...(spaceWarn ? { warn: spaceWarn } : {}), ...(splitWarn ? { splitWarn } : {}), ...closing });
           } catch (error) {
             if (error?.sent?.length) {
               recordSentMessagesV2(key, error.sent);
@@ -6139,26 +6155,7 @@ async function main() {
             if (!v2ToolEnabled('markRead')) {
               sendJson({ ok: false, error: '观察移交需要启用确认已读工具' }, 403); return;
             }
-            const through = readThroughSeqV2(st);
-            const markedCount = acknowledgeMessagesV2(st, through);
-            const observeUntil = beginHostObservation(st, cfg);
-            st.lastActionAt = Date.now(); // 移交也是有效收尾，不能累计为无行动回合。
-            st.wakeConfig.noActionCount = 0;
-            cancelReplyCheckV2(key);
-            st.pendingWakeReasons = (st.pendingWakeReasons || []).filter(item => item?.reason !== 'replyCheck');
-            if (st.rateLimitRetryReason === 'replyCheck' && st.rateLimitRetryTimer) {
-              clearTimeout(st.rateLimitRetryTimer); st.rateLimitRetryTimer = null; st.rateLimitRetryReason = null;
-            }
-            if (st.pendingWakeTimer) { clearTimeout(st.pendingWakeTimer); st.pendingWakeTimer = null; }
-            if (!st.wakeConfig.infinite && (!st.wakeConfig.sleepUntil || Date.parse(st.wakeConfig.sleepUntil) <= Date.now())) st.wakeConfig.infinite = true;
-            ensureWakeableV2(st, { key });
-            st.wakeConfig.confirmedAt = Date.now(); st.wakeConfig.confirmedBy = 'host_observation';
-            markReadCalledKeys.add(key);
-            saveSocialV2State();
-            sendJson({ ok: true, key, handedOff: true, shouldEndTurn: true, markedCount,
-              timeout: false, waitedMs: 0, newMessages: [], unreadCount: st.unread.length,
-              readThroughSeq: through, observeUntil,
-              hint: '后续监听已交给宿主；现在结束回合，不再等待、读取或设置唤醒。无新消息不会再次调用你，新来私聊或@照常唤醒。' });
+            sendJson(finishHostObservationV2(key, st));
             return;
           }
           // 租约按**归一后的** key 记账：`group:0123` 与 `group:123` 是同一个会话，
@@ -9153,7 +9150,7 @@ async function main() {
       promptText = buildWakePromptV2(key, opts.wakeReason);
       wakeSnapshot = buildWakeSnapshotV2(key, opts.wakeReason);
       if (wakeSnapshot) {
-        promptText += `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n先处理 focus 指出的本轮消息，以当前原文核对事实。信息不足时说明不确定或简短确认。以上消息无需重复查询。partial=true 且缺失内容影响回复时，用 qq_get_unread_messages(afterSeq=readThroughSeq) 继续读取。回复前如需确认后续补充，用 qq_wait_for_messages(purpose="reply") 补足短静默，已安静够久会立即返回，不要先长等。收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId），传给 qq_mark_read 或 qq_set_wake_config 的 throughSeq；新到消息留待处理。`;
+        promptText += `\n\n【本次消息快照】\n${JSON.stringify(wakeSnapshot)}\n先处理 focus 指出的本轮消息，以当前原文核对事实。信息不足时说明不确定或简短确认。以上消息无需重复查询。partial=true 且缺失内容影响回复时，用 qq_get_unread_messages(afterSeq=readThroughSeq) 继续读取。回复前如需确认后续补充，用 qq_wait_for_messages(purpose="reply") 补足短静默，已安静够久会立即返回，不要先长等。收尾只确认你已处理的 readThroughSeq（本地 seq，非 QQ messageId）；使用 qq_mark_read 或 qq_set_wake_config 时传 throughSeq，新到消息留待处理。`;
       }
     }
     let content = [{ type: 'text', text: withSlangContext(promptText) }];
@@ -10147,6 +10144,29 @@ async function main() {
     return seq;
   }
 
+  function finishHostObservationV2(key, st) {
+    const through = readThroughSeqV2(st);
+    const markedCount = acknowledgeMessagesV2(st, through);
+    const observeUntil = beginHostObservation(st, cfg);
+    st.lastActionAt = Date.now(); // 移交也是有效收尾，不能累计为无行动回合。
+    st.wakeConfig.noActionCount = 0;
+    cancelReplyCheckV2(key);
+    st.pendingWakeReasons = (st.pendingWakeReasons || []).filter(item => item?.reason !== 'replyCheck');
+    if (st.rateLimitRetryReason === 'replyCheck' && st.rateLimitRetryTimer) {
+      clearTimeout(st.rateLimitRetryTimer); st.rateLimitRetryTimer = null; st.rateLimitRetryReason = null;
+    }
+    if (st.pendingWakeTimer) { clearTimeout(st.pendingWakeTimer); st.pendingWakeTimer = null; }
+    if (!st.wakeConfig.infinite && (!st.wakeConfig.sleepUntil || Date.parse(st.wakeConfig.sleepUntil) <= Date.now())) st.wakeConfig.infinite = true;
+    ensureWakeableV2(st, { key });
+    st.wakeConfig.confirmedAt = Date.now(); st.wakeConfig.confirmedBy = 'host_observation';
+    markReadCalledKeys.add(key);
+    saveSocialV2State();
+    return { ok: true, key, handedOff: true, shouldEndTurn: true, markedCount,
+      timeout: false, waitedMs: 0, newMessages: [], unreadCount: st.unread.length,
+      readThroughSeq: through, observeUntil,
+      hint: '后续监听已交给宿主；现在结束回合，不再等待、读取或设置唤醒。无新消息不会再次调用你，新来私聊或@照常唤醒。' };
+  }
+
   function acknowledgeMessagesV2(st, throughSeq) {
     const before = st.unread.length;
     if (throughSeq === null) {
@@ -10317,6 +10337,11 @@ async function main() {
     const initialPromptText = reason === 'bootstrap' ? formatInitialPromptV2(key) : '';
     const initialPromptLine = initialPromptText ? `${initialPromptText}\n\n` : '';
     const speechLine = voiceCfg().enabled && voiceCfg().dynamicText && v2ToolEnabled('sendVoice') ? '【语音】当前新消息带[语音转写]或对方明确要求语音时，优先用 qq_send_voice(text=简短回复)；普通文字仍用文字。不用先列语音库。转写失败不可猜内容，请对方改发文字。合成失败可退回文字；发送结果不明时不要重复发送。\n\n' : '';
+    if (key.startsWith('private:') && reason === 'private' && hostObservationEnabled(cfg)
+        && v2ToolEnabled('waitMessages') && v2ToolEnabled('markRead') && v2ToolEnabled('sendMessage')) {
+      return speechLine + roleLine + identityLine + tokenLine + antiAiLine + memoryLine + replyLine + statusLine
+        + '【私聊】直接回应对方当前的问题，引用和图片按实际消息核对。最后一条文字回复用 qq_send_message，附 finishThroughSeq=已处理的 readThroughSeq。返回 handedOff=true 即结束；若为 false，文字已发，继续用 qq_wait_for_messages(purpose="messages") 检查补充。还要发语音、表情或继续办事时，先不附这个参数。';
+    }
     const base = speechLine + roleLine + identityLine + SPEAKER_HINT + '\n\n' + THREAD_HINT + '\n\n' + tokenLine + initialPromptLine + antiAiLine + proactiveLine + stickerLine + replyLine + statusLine + wakeLine + memoryLine + participationLine + preSleepLine;
     const closingAction = hostObservationEnabled(cfg)
       ? 'qq_wait_for_messages(purpose="messages") 移交监听；handedOff=true 时立即结束回合'
