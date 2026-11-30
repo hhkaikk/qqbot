@@ -4,6 +4,26 @@ import {activityWakeAllowed,daytimeQuiet} from '../src/social-economy.js';
 import {bridgeHarness} from './audit-bridge-harness.mjs';
 const config={socialV2:{activitySchedule:{enabled:true,holidays:[['2026-10-01','2026-10-07']],vacations:[['2026-11-04','2026-11-05']]}}};
 const at=s=>Date.parse(s+'+08:00');
+test('群聊全消息监听时，工作日仍能区分直接呼叫和普通闲聊', async () => {
+ const h = await bridgeHarness({config});
+ try {
+  h.setMode('reserved2');
+  h.setSelfIdentity('大肥鱼', 42);
+  const key = 'group:456', st = h.getSocialV2State(key);
+  st.wakeConfig.triggers = {anyMessage:true};
+  const cases = [
+   [[{type:'at',data:{qq:'42'}}], '', false, 'atMention'],
+   [[], '看看这个', true, 'atMention'],
+   [[], '大肥鱼在吗', false, 'nameMention'],
+   [[{type:'at',data:{qq:'43'}}], '在吗', false, 'anyMessage'],
+  ];
+  for (const [message, plain, quoted, expected] of cases) {
+   const reason = h.evaluateWakeTriggerV2(key, st, {message}, 'group', plain, plain, quoted);
+   assert.equal(reason, expected);
+   assert.equal(activityWakeAllowed(config, key, reason, at('2026-11-30T10:00:00')), expected !== 'anyMessage');
+  }
+ } finally {await h.close();}
+});
 test('投递给模型的当前时间和潜水截止时间均按北京时间跨日显示',async()=>{
  const fixed=Date.parse('2026-11-14T16:07:09Z');
  class FixedDate extends Date {

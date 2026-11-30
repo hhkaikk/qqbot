@@ -10043,17 +10043,17 @@ async function main() {
       return null;
     }
     const tr = st.wakeConfig?.triggers ?? {};
-    if (tr.anyMessage) return 'anyMessage';
-    if (tr.atMention) {
-      const atSelf = relationRefs(event?.message).mentionedUserIds.includes(String(event?.self_id ?? ''));
+    if (tr.atMention || tr.anyMessage) {
+      const atSelf = relationRefs(event?.message).mentionedUserIds.includes(String(event?.self_id || selfUserId));
       if (atSelf || quoteTargetIsSelf) return 'atMention';
     }
-    if (tr.nameMention && selfNickname) {
+    if ((tr.nameMention || tr.anyMessage) && selfNickname) {
       // 用 plainContent（当前消息自己的文字）：textContent 含 `[引用 某人：原文]`，
       // 引用一条恰好提到机器人昵称的旧消息不该算「叫了名字」（那是被动触发的付费回合）。
       const lower = String(plainContent ?? '').toLowerCase();
       if (lower.includes('@' + selfNickname.toLowerCase()) || lower.includes(selfNickname.toLowerCase())) return 'nameMention';
     }
+    if (tr.anyMessage) return 'anyMessage';
     if (Array.isArray(tr.keywords) && tr.keywords.length) {
       const lower = String(plainContent ?? '').toLowerCase();
       for (const kw of tr.keywords) {
