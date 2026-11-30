@@ -8,11 +8,7 @@
 
 ## 快速开始（6 步）
 
-三件套缺一不可：**DeepSeek Harness Web + SnowLuma + 本桥接**。缺任何一件，QQ 上都会毫无反应。开始前先自检，缺啥它会直接告诉你：
-
-```bash
-npm run check
-```
+运行需要 **DeepSeek Harness Web + OneBot v11 QQ 网关 + 本桥接**。下面以 SnowLuma 为例，使用 NapCat 时填写它的 OneBot HTTP 和 WebSocket 地址。
 
 1. **确认 DSH 已运行**：浏览器能打开 `http://127.0.0.1:3080` 即可。
 2. **装桥接并复制配置**（Node.js ≥ 22.13）：
@@ -22,7 +18,6 @@ npm run check
    npm install
    copy config.example.json config.json   # Windows CMD；其他系统用 cp config.example.json config.json
    ```
-   再运行一次 `npm run check`，确认 `config.json` 已就绪。
 3. **装 DSH 端（preset + MCP），然后重启 DSH**——这步最容易漏：
    ```bash
    node scripts/setup-dsh.mjs
@@ -32,9 +27,10 @@ npm run check
 5. **填 `config.json`**：`snowluma.wsUrl` / `snowluma.httpUrl` / `accessToken`，以及 `allow.private` / `allow.groups`（填你自己的 QQ 号/群号）。空白名单 + `allowAllWhenEmpty: false` 时桥接不响应任何消息，这是刻意的 fail-closed 默认值。`wsUrl` 是 WS 端口，`httpUrl` 是 HTTP 端口，不要填成同一个，否则报 HTTP 426。
 6. **启动桥接**：
    ```bash
+   npm run check      # 检查 DSH RPC、OneBot HTTP 鉴权及 QQ 在线状态、WebSocket 握手
    npm start          # 前台运行；Windows 守护模式（崩溃自动重启）用 start.bat
    ```
-   看到 `SnowLuma 已连接` 即成功，然后在 QQ 上给机器人账号发条消息测试。控制台在 `http://127.0.0.1:3100`（需 `consoleToken`，未配置时启动日志会打印自动生成的）。
+   自检通过后启动桥接，再从 QQ 发一条消息核对收发。控制台在 `http://127.0.0.1:3100`。默认生成的访问令牌保存在本机 `state/console-token`。
 
 ## 架构
 
@@ -54,7 +50,8 @@ QQ 消息 ──► SnowLuma（OneBot v11 WS）──► 本桥接进程 ──�
 - **四种运行模式**：`chat`（白名单安全聊天）、`closed-agent`（仅 owner 私聊，可在 QQ 上操控 DSH）、`reserved`（一代仿真群友）、`reserved2`（二代仿真，AI 自主看消息、发言、等待、唤醒/潜水，默认模式）。
 - **成员记忆与引用识别**：群聊引用解析成「被引用人 + 原文」注入 DSH；图片/表情（含动图 GIF）走 QQ CDN 直链，`emoji_id` 兜底；IPv4 优先 + 逐地址故障切换。
 - **Token 账本**：实时 token 消耗与折算金额，可下钻到每个群/好友/每一轮对话，按高峰/空闲时段计价。详见 [docs/guides/TOKEN_USAGE_CONSOLE.md](docs/guides/TOKEN_USAGE_CONSOLE.md)。
-- **交互**：`ask_user_question` 提问与工具审批转发到 QQ，回复「通过」/「拒绝」即可决策；支持 DSH 斜杠命令与 `/reset`；语音发送为可选功能（Edge/`edge-tts` + ffmpeg，默认关闭）。
+- **QQ 指令**：在群里发 `@大肥鱼 功能` 查看清单。二代仿真模式支持 `刚才定了啥`、`帮我蹲一句 开黑 30分钟` 和 `记忆出处 关键词`。网页工作台可展开记忆原话和消息处理原因。
+- **语音与交互**：可开启收到的 QQ 语音转写和语音回复，语音合成可用 Edge TTS 或硅基流动。支持 DSH 提问、审批、斜杠命令与 `/reset`。
 
 ## 常见问题
 
@@ -89,5 +86,5 @@ npm run self-test    # 验证 DSH 侧链路（建独立测试会话，不影响�
 ## 已知限制
 
 - Agent 回复在回合结束时一次性发送（不做流式转发）；超长回复按句读/URL 边界分段。
-- 收到的语音/视频目前只显示占位文本，不转写入上下文；AI 发语音默认关闭。
+- 语音转写和文字合成语音需按部署启用。视频目前只显示占位文本。
 - `@snowluma/sdk` 的 npm 发布版存在 ESM 扩展名 bug，本仓库通过 postinstall 补丁修复（见 `scripts/patch-snowluma-sdk.mjs`）。

@@ -1,228 +1,172 @@
 #!/usr/bin/env node
-// check-env.mjs — 一键自检：启动桥接之前，先确认三件套都就绪。
-//
-// 只检查、不改任何配置、不启动任何服务、不发任何消息。
-// 用法（Windows / macOS / Linux 通用，Node >= 22.13）：
-//   node scripts/check-env.mjs
-//   npm run check
-//
-// 退出码：全部必查项通过为 0，任一必查项失败为 1。
-// 带 [WARN] 的是提醒项（不通过也能启动，但可能影响功能），不影响退出码。
+// 启动前通过只读请求核对 DSH、OneBot HTTP 和 WebSocket。
+import { existsSync, readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { NodeApiClient } from '../src/dsh-client.js';
+import { createOneBotHttp } from '../src/onebot-http.js';
+import { readOneBotTokens, snowLumaHomeCandidates } from '../src/snowluma-conn.js';
 
-import { existsSync, readFileSync } from "node:fs";
-import http from "node:http";
-import net from "node:net";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const timeoutMs = 3000;
+const results = [];
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const TIMEOUT_MS = 3000;
-
-const results = []; // { name, ok, warn, detail, fix }
-
-function report(name, ok, detail, fix = "", warn = false) {
-  results.push({ name, ok, detail, fix, warn });
-  const tag = ok ? "[ OK ]" : warn ? "[WARN]" : "[FAIL]";
-  console.log(`${tag} ${name}: ${detail}`);
-  if (!ok && fix) console.log(`       -> ${fix}`);
+function report(name, status, detail) {
+  results.push(status);
+  console.log(`[${status}] ${name}：${detail}`);
 }
 
-function parseVersion(v) {
-  return v.replace(/^v/, "").split(".").map((n) => parseInt(n, 10) || 0);
+function readJson(file) {
+  const value = JSON.parse(readFileSync(join(root, file), 'utf8').replace(/^\uFEFF/, ''));
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid JSON object');
+  return value;
 }
 
-function versionGte(a, b) {
-  for (let i = 0; i < 3; i += 1) {
-    if ((a[i] || 0) > (b[i] || 0)) return true;
-    if ((a[i] || 0) < (b[i] || 0)) return false;
+function endpoint(raw, fallback, protocols) {
+  const url = new URL(raw || fallback);
+  if (!protocols.includes(url.protocol) || url.username || url.password || url.hash) {
+    throw new Error('invalid endpoint');
   }
-  return true;
+  return url;
 }
 
-function readConfig() {
-  const path = join(ROOT, "config.json");
-  if (!existsSync(path)) return { exists: false, config: null };
+async function checkDsh(config = {}) {
   try {
-    return { exists: true, config: JSON.parse(readFileSync(path, "utf-8")) };
-  } catch (err) {
-    return { exists: true, config: null, parseError: String(err.message || err) };
+    const url = endpoint(config.baseUrl, 'http://127.0.0.1:3080', ['http:', 'https:']);
+    if (url.search) throw new Error('invalid DSH endpoint');
+    const api = new NodeApiClient(url.href, timeoutMs, {
+      token: config.authToken,
+      tokenExplicit: Boolean(config.authToken),
+      header: config.authHeader,
+      prefix: config.authPrefix,
+      allowRemote: config.allowRemote === true,
+    });
+    const reply = await api.callUnary('settings.describe', {}, AbortSignal.timeout(timeoutMs));
+    if (reply?.result?.ok !== true) throw new Error('invalid DSH response');
+    report('DSH', 'OK', '只读 RPC settings.describe 返回成功');
+  } catch {
+    report('DSH', 'FAIL', '无法完成只读 RPC。请检查 DSH Web、dsh.baseUrl 和鉴权配置。');
   }
 }
 
-function httpReachable(url) {
-  return new Promise((resolve) => {
-    const req = http.get(url, { timeout: TIMEOUT_MS }, (res) => {
-      // 任何 HTTP 响应（包括 404 / 405）都说明服务在监听；只认“通不通”，不认状态码。
-      res.resume();
-      resolve({ ok: true, detail: `HTTP ${res.statusCode}` });
+async function checkOneBot(config) {
+  const gateway = config.snowluma ?? {};
+  let userId = String(gateway.accountId ?? '');
+  try {
+    const url = endpoint(gateway.httpUrl, 'http://127.0.0.1:3000', ['http:', 'https:']);
+    if (url.search) throw new Error('invalid OneBot HTTP endpoint');
+    const call = createOneBotHttp({ ...gateway, httpUrl: url.href }, {
+      timeoutMs,
+      fetchImpl: (url, options) => fetch(url, { ...options, redirect: 'error' }),
     });
-    req.on("timeout", () => req.destroy(new Error("timeout")));
-    req.on("error", (err) => resolve({ ok: false, detail: err.code || err.message }));
+    const info = await call('get_status');
+    if (info?.online !== true || info.good === false) {
+      report('OneBot HTTP', 'FAIL', '已收到有效回执，但 QQ 未确认在线或网关接收异常。');
+      return userId;
+    }
+    const login = await call('get_login_info');
+    const actual = String(login?.user_id ?? '');
+    if (!/^[1-9]\d*$/.test(actual) || (userId && userId !== actual)) {
+      report('OneBot HTTP', 'FAIL', '未确认已登录的 QQ 与配置一致。');
+      return userId;
+    }
+    userId = actual;
+    report('OneBot HTTP', 'OK', '接口鉴权成功，QQ 已确认在线');
+  } catch (error) {
+    const status = error?.httpStatus;
+    report('OneBot HTTP', 'FAIL', Number.isInteger(status)
+      ? `请求返回 HTTP ${status}。请检查 HTTP 端口和访问令牌。`
+      : '无法获得有效的 OneBot 回执。请检查 HTTP 端口、令牌和网关状态。');
+  }
+  return userId;
+}
+
+function waitForWebSocket(url) {
+  return new Promise((resolve, reject) => {
+    // Node 的 WebSocket 实现生成合规随机 Key，并校验升级回执。
+    const socket = new WebSocket(url);
+    const timer = setTimeout(() => {
+      socket.close();
+      reject(new Error('timeout'));
+    }, timeoutMs);
+    socket.addEventListener('open', () => {
+      clearTimeout(timer);
+      socket.close();
+      resolve();
+    }, { once: true });
+    socket.addEventListener('error', () => {
+      clearTimeout(timer);
+      reject(new Error('upgrade failed'));
+    }, { once: true });
+    socket.addEventListener('close', () => {
+      clearTimeout(timer);
+      reject(new Error('closed'));
+    }, { once: true });
   });
 }
 
-function wsReachable(wsUrl) {
-  // 不依赖 ws 包：先做 TCP 连接，再发一个 WebSocket 握手，收到 101 即确认是 WS 服务。
-  // 只通 TCP 但握手不是 101 时记为 WARN（端口有人监听，但可能不是 OneBot WS）。
-  return new Promise((resolve) => {
-    const u = new URL(wsUrl);
-    const port = Number(u.port || 80);
-    const host = u.hostname || "127.0.0.1";
-    const socket = net.connect({ host, port, timeout: TIMEOUT_MS });
-    let settled = false;
-    const done = (r) => {
-      if (!settled) {
-        settled = true;
-        socket.destroy();
-        resolve(r);
-      }
-    };
-    socket.on("timeout", () => done({ ok: false, detail: "timeout" }));
-    socket.on("error", (err) => done({ ok: false, detail: err.code || err.message }));
-    socket.on("connect", () => {
-      const key = Buffer.from("qqbot-check-env-1234").toString("base64");
-      socket.write(
-        `GET ${u.pathname || "/"} HTTP/1.1\r\nHost: ${host}:${port}\r\n` +
-          "Upgrade: websocket\r\nConnection: Upgrade\r\n" +
-          `Sec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
-      );
-    });
-    socket.on("data", (chunk) => {
-      const head = chunk.toString("utf-8", 0, 200);
-      if (head.startsWith("HTTP/1.1 101") || head.startsWith("HTTP/1.0 101")) {
-        done({ ok: true, detail: "WebSocket 握手 101" });
-      } else {
-        done({ ok: true, warn: true, detail: `TCP 通，但握手返回 ${head.split("\r\n")[0]}` });
-      }
-    });
-  });
+async function checkWebSocket(config, userId) {
+  const gateway = config.snowluma ?? {};
+  try {
+    const url = endpoint(gateway.wsUrl, 'ws://127.0.0.1:3001', ['ws:', 'wss:']);
+    if (!url.searchParams.has('access_token')) {
+      const local = snowLumaHomeCandidates({ cfg: config })
+        .flatMap(readOneBotTokens)
+        .find(entry => userId && entry.uin === userId && entry.ws
+          && entry.ws.host === url.hostname && entry.ws.port === Number(url.port || (url.protocol === 'wss:' ? 443 : 80)));
+      const token = local?.ws?.token ?? gateway.accessToken;
+      if (token) url.searchParams.set('access_token', token);
+    }
+    await waitForWebSocket(url.href);
+    report('OneBot WebSocket', 'OK', '握手与升级回执验证成功');
+  } catch {
+    report('OneBot WebSocket', 'FAIL', '握手未通过。请检查 WS 地址、路径、TLS 和 WS 专用令牌。');
+  }
 }
 
 async function main() {
-  console.log("qqbot 环境自检（只检查，不改配置、不启动服务）");
-  console.log(`仓库目录：${ROOT}\n`);
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  const supported = typeof WebSocket === 'function' && (major > 22 || (major === 22 && minor >= 13));
+  report('Node.js', supported ? 'OK' : 'FAIL', `当前 ${process.version}，要求 22.13 或更高`);
+  if (results.includes('FAIL')) { process.exitCode = 1; return; }
 
-  // 1. Node 版本
-  const nodeOk = versionGte(parseVersion(process.version), [22, 13, 0]);
-  report(
-    "Node.js >= 22.13",
-    nodeOk,
-    `当前 ${process.version}`,
-    "请升级 Node.js 到 22.13 或更高版本（https://nodejs.org/）。",
-  );
-
-  // 2. config.json
-  const { exists, config, parseError } = readConfig();
-  if (!exists) {
-    report(
-      "config.json 存在",
-      false,
-      "未找到 config.json",
-      "先复制模板：Windows 用 copy config.example.json config.json，其他系统用 cp config.example.json config.json，然后按 README 填白名单和地址。",
-    );
-  } else if (!config) {
-    report(
-      "config.json 可解析",
-      false,
-      `config.json 不是合法 JSON：${parseError}`,
-      "检查 config.json 的括号/逗号，或从 config.example.json 重新复制一份再改。",
-    );
-  } else {
-    report("config.json 存在且可解析", true, "已读取 config.json");
-    const allowPrivate = config.allow?.private?.length || 0;
-    const allowGroups = config.allow?.groups?.length || 0;
-    if (!config.allowAllWhenEmpty && allowPrivate === 0 && allowGroups === 0) {
-      report(
-        "白名单已填",
-        false,
-        "allow.private / allow.groups 均为空，且 allowAllWhenEmpty 为 false，桥接不会响应任何消息",
-        "把你自己的 QQ 号填进 allow.private、群号填进 allow.groups（config.json 里改，改完重启桥接）。",
-        true,
-      );
-    } else {
-      report("白名单已填", true, `私聊 ${allowPrivate} 个，群 ${allowGroups} 个`);
-    }
+  let config;
+  try {
+    config = readJson('config.json');
+    report('config.json', 'OK', '可读取');
+  } catch (error) {
+    report('config.json', 'FAIL', error?.code === 'ENOENT'
+      ? '未找到，请复制 config.example.json 并按 README 填写。'
+      : '读取失败或内容不是合法的 JSON 对象。');
   }
 
-  const dshUrl = config?.dsh?.baseUrl || "http://127.0.0.1:3080";
-  const wsUrl = config?.snowluma?.wsUrl || "ws://127.0.0.1:3001";
-  const httpUrl = config?.snowluma?.httpUrl || "http://127.0.0.1:3000";
-
-  // 3. DSH
-  const dsh = await httpReachable(dshUrl);
-  report(
-    `DSH 可达 (${dshUrl})`,
-    dsh.ok,
-    dsh.ok ? dsh.detail : `连不上：${dsh.detail}`,
-    "先启动 DeepSeek Harness Web，确认浏览器能打开 http://127.0.0.1:3080；若改了端口，以 config.json 的 dsh.baseUrl 为准。",
-  );
-
-  // 4. SnowLuma HTTP API
-  const snowlumaHttp = await httpReachable(httpUrl);
-  report(
-    `SnowLuma HTTP API 可达 (${httpUrl})`,
-    snowlumaHttp.ok,
-    snowlumaHttp.ok ? snowlumaHttp.detail : `连不上：${snowlumaHttp.detail}`,
-    "先启动 SnowLuma 并在 WebUI 里开启 OneBot HTTP API（默认 3000 端口）；注意 httpUrl 是 HTTP 端口，不要填成 WS 端口，否则会报 HTTP 426。",
-  );
-
-  // 5. SnowLuma WebSocket
-  const snowlumaWs = await wsReachable(wsUrl);
-  report(
-    `SnowLuma WebSocket 可达 (${wsUrl})`,
-    snowlumaWs.ok,
-    snowlumaWs.ok ? snowlumaWs.detail : `连不上：${snowlumaWs.detail}`,
-    "先启动 SnowLuma 并在 WebUI 里开启 OneBot WebSocket 服务端（默认 3001 端口）；首次连接失败一次（code=1006）后自愈重连是正常的，见 README 常见问题。",
-    snowlumaWs.warn === true,
-  );
-
-  // 6. state/mode.json（DSH 端安装的兜底文件）
-  const modePath = join(ROOT, "state", "mode.json");
-  if (existsSync(modePath)) {
-    try {
-      const mode = JSON.parse(readFileSync(modePath, "utf-8"));
-      report("state/mode.json 存在", true, `已读取，mode=${mode.mode || mode.current || "（未注明）"}`);
-    } catch {
-      report("state/mode.json 存在", true, "文件存在但解析失败，桥接启动时会按默认值处理");
-    }
-  } else {
-    report(
-      "state/mode.json 存在",
-      false,
-      "未找到 state/mode.json（可能是还没跑过 DSH 端安装）",
-      "运行 node scripts/setup-dsh.mjs 安装 qq-chat / qq-chat-v2 preset 并挂载 MCP，然后重启 DSH；漏了这步 QQ 上会毫无反应。",
-      true,
-    );
+  if (config) {
+    const allowed = [config.allow?.private, config.allow?.groups].some(ids => Array.isArray(ids) && ids.length > 0);
+    report('消息白名单', allowed || config.allowAllWhenEmpty === true ? 'OK' : 'WARN',
+      allowed ? '已填写' : config.allowAllWhenEmpty === true ? '显式允许空白名单接收' : '尚未填写，机器人不会响应普通来信。');
+    await Promise.all([checkDsh(config.dsh), (async () => {
+      const userId = await checkOneBot(config);
+      await checkWebSocket(config, userId);
+    })()]);
   }
 
-  // 7. DSH 端安装脚本存在
-  report(
-    "scripts/setup-dsh.mjs 存在",
-    existsSync(join(ROOT, "scripts", "setup-dsh.mjs")),
-    existsSync(join(ROOT, "scripts", "setup-dsh.mjs")) ? "已找到" : "未找到",
-    "请确认在仓库根目录运行本脚本（git pull 后文件缺失请重新拉取）。",
-  );
-
-  const failed = results.filter((r) => !r.ok && !r.warn);
-  const warned = results.filter((r) => r.warn);
-  console.log("");
-  if (failed.length === 0) {
-    console.log(
-      `自检通过：${results.filter((r) => r.ok).length}/${results.length} 项通过` +
-        (warned.length ? `，${warned.length} 项提醒（见上 [WARN]，不影响启动）` : "") +
-        "，可以启动桥接：npm start",
-    );
-    process.exitCode = 0;
-  } else {
-    console.log(
-      `自检未通过：${failed.length} 项失败，${warned.length} 项提醒。` +
-        "按上面每项的 -> 提示修好后再运行 npm run check，全部通过再 npm start。",
-    );
-    process.exitCode = 1;
+  try {
+    readJson('state/mode.json');
+    report('state/mode.json', 'OK', '本地模式文件可读取');
+  } catch {
+    report('state/mode.json', 'WARN', '本地模式文件未就绪，首次部署请按 README 安装 DSH 端。');
   }
+  const setupExists = existsSync(join(root, 'scripts', 'setup-dsh.mjs'));
+  report('DSH 安装脚本', setupExists ? 'OK' : 'FAIL', setupExists ? '已找到' : '请检查是否完整拉取仓库。');
+
+  const failed = results.filter(status => status === 'FAIL').length;
+  console.log(failed
+    ? `自检未通过（${failed} 项失败）。修复失败项后再试。`
+    : '连接自检通过。QQ 实际收发仍需启动桥接后测试。');
+  process.exitCode = failed ? 1 : 0;
 }
 
-main().catch((err) => {
-  console.error(`[FAIL] 自检脚本异常：${err.message}`);
-  process.exit(1);
+main().catch(() => {
+  console.error('[FAIL] 自检遇到意外错误。');
+  process.exitCode = 1;
 });
