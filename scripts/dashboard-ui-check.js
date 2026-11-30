@@ -18,11 +18,22 @@ async page => {
     for(const name of views){await title(name);check(!(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)),`${width}px · ${name}无横向溢出`);}
   }
   await page.setViewportSize({width:1440,height:1000});await title('会话聊天');await page.waitForFunction(()=>document.querySelectorAll('#chatMessages .chat-message').length>0);
+  const diagnosed=page.locator('#chatMessages article').filter({hasText:'今天大家有什么计划？'}).locator('details');
+  await diagnosed.locator('summary').click();
+  await diagnosed.getByText('网关已接受回复',{exact:true}).waitFor();
+  check(await diagnosed.getByText('网关已接受回复',{exact:true}).isVisible(),'聊天气泡按会话和消息号展示处理原因');
+  const unknown=page.locator('#chatMessages article').filter({hasText:'那就一起听听音乐吧。'}).locator('details');
+  await unknown.locator('summary').click();
+  await unknown.getByText('没有这条消息的诊断记录，原因未知。').waitFor();
+  check(await unknown.getByText('没有这条消息的诊断记录，原因未知。').isVisible(),'历史消息无证据时明确显示原因未知');
   await page.getByRole('searchbox',{name:'搜索最近聊天'}).fill('不存在的消息001');check(await page.getByText('没有匹配的消息',{exact:true}).isVisible(),'聊天搜索的真实空结果');await page.getByRole('searchbox',{name:'搜索最近聊天'}).fill('');
   await page.route('**/api/conversation?*',async route=>{const response=await route.fetch();const data=await response.json();data.messages[0].text='<img src=x onerror=alert(1)>';await route.fulfill({response,json:data});});
   await title('会话聊天');await page.waitForFunction(()=>document.getElementById('chatMessages').textContent.includes('<img'));
   check(await page.locator('#chatMessages img[onerror]').count()===0 && await page.locator('#chatMessages img[src="x"]').count()===0,'不可信聊天HTML仅显示为文本');await page.unroute('**/api/conversation?*');
   await title('长期记忆');await page.waitForFunction(()=>document.querySelectorAll('#memoryGrid .memory-card').length>0);await title('人物');
+  const source=page.locator('#memoryGrid details').first();await source.locator('summary').click();
+  check(await source.getByText('那就一起听听音乐吧。',{exact:true}).isVisible(),'人物记忆能展开核对原话');
+  check(await page.locator('#memoryGrid').getByText('经常分享生活 · 来源未记录').isVisible(),'无出处的旧记忆明确标记');
   check(await page.locator('#memoryGrid .memory-card').count()===1,'记忆按人物分类');await page.getByRole('searchbox',{name:'搜索长期记忆'}).fill('不会匹配001');check(await page.getByText('没有匹配的记忆',{exact:true}).isVisible(),'记忆搜索保留空状态');await page.getByRole('searchbox',{name:'搜索长期记忆'}).fill('');await title('全部');
   await title('Token 用量');await title('7 天');await page.waitForFunction(()=>document.getElementById('chartSubtitle').textContent.includes('近7天')&&document.querySelectorAll('#usageChart svg path').length===2);check(await page.locator('#usageChart svg path').count()===2,'7天趋势读取并渲染');
   await title('最近活动');await title('系统日志');check((await page.locator('#activityHint').textContent()).includes('不推算日期'),'无日期系统日志不冒充完整时间');

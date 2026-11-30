@@ -21,12 +21,13 @@ export function classifyOperationalError(error) {
 const duration=(start,end)=>Number.isFinite(start)&&Number.isFinite(end)&&start>0&&end>=start?end-start:null;
 export function createMessageDiagnostics({file,now=Date.now,maxTraces=200}={}) {
   let traces=[],incidents=[],services={},timer;
-  const pending=new Map(),active=new Map();
+  const latest=new Map(),pending=new Map(),active=new Map();
   try{const saved=JSON.parse(fs.readFileSync(file,'utf8'));
     if(Array.isArray(saved.traces))traces=saved.traces.filter(x=>validKey(x?.key)).slice(-maxTraces).map(x=>({
       id:/^[a-f0-9-]{36}$/i.test(x.id||'')?x.id:randomUUID(),key:x.key,messageId:/^-?\d{1,20}$/.test(x.messageId||'')?x.messageId:null,
       reason:/^[A-Za-z]+(?::[A-Za-z]+)?$/.test(x.reason||'')?x.reason:null,
-      status:['queued','dispatching','model'].includes(x.status)?'interrupted':['received','replied','observed','error','blocked','interrupted'].includes(x.status)?x.status:'interrupted',
+      status:['queued','dispatching','model'].includes(x.status)?'interrupted':['received','replied','observed','error','blocked','interrupted','quiet_hours','not_triggered','merged','paused','disabled'].includes(x.status)?x.status:'interrupted',
+      failureStage:['model','qq_send'].includes(x.failureStage)?x.failureStage:null,
       ...Object.fromEntries(['receivedAt','queuedAt','dispatchedAt','modelAt','sendStartedAt','sentAt','endedAt','notificationSentAt'].map(k=>[k,Number.isFinite(x[k])&&x[k]>0?x[k]:null])),
       ...(x.error?{error:{code:labels[x.error.code]?x.error.code:'unknown',message:labels[x.error.code]||labels.unknown}}:{}),
     }));
@@ -38,16 +39,15 @@ export function createMessageDiagnostics({file,now=Date.now,maxTraces=200}={}) {
   }
   function changed(){if(file&&!timer){timer=setTimeout(flush,500);timer.unref?.();}}
   function add(key,messageId=null){if(!validKey(key))return null;const t={id:randomUUID(),key,messageId:/^-?\d{1,20}$/.test(String(messageId))?String(messageId):null,receivedAt:messageId===null?null:now(),status:'received',reason:null};traces.push(t);
-    if(traces.length>maxTraces){const removed=traces.splice(0,traces.length-maxTraces);for(const r of removed){if(pending.get(r.key)===r)pending.delete(r.key);if(active.get(r.key)===r)active.delete(r.key);}}
+    if(traces.length>maxTraces){const removed=traces.splice(0,traces.length-maxTraces);for(const r of removed){for(const map of [latest,pending,active])if(map.get(r.key)===r)map.delete(r.key);}}
     changed();return t;
   }
-  // 被新来信替换的候选尚未投递模型，保留为已收到，防止重启后误报中断。
+  // 只有另一条实际排队的来信才能合并候选，路过的闲聊不能抢占其归属。
   function replacePending(key, trace) {
     const previous = pending.get(key);
     if (previous && previous !== trace && previous.status === 'queued') {
-      previous.status = 'received';
-      previous.queuedAt = null;
-      previous.reason = null;
+      previous.status = 'merged';
+      previous.endedAt = now();
     }
     pending.set(key, trace);
   }
@@ -55,32 +55,50 @@ export function createMessageDiagnostics({file,now=Date.now,maxTraces=200}={}) {
   function receive(key, messageId) {
     const trace = add(key, messageId);
     if (!trace) return;
-    replacePending(key, trace);
+    latest.set(key, trace);
     return trace.id;
   }
 
-  function candidate(key, reason) {
-    const trace = pending.get(key);
-    // 定时主动机会没有对应的一条来信，不能沿用旧消息的接收时间。
-    if (independentReasons.has(reason) && trace?.reason !== reason) return add(key);
-    return trace || add(key);
+  function decision(key, status) {
+    const trace = latest.get(key);
+    if (trace?.status !== 'received' || !['quiet_hours','not_triggered','paused','disabled'].includes(status)) return;
+    trace.status = status;
+    trace.endedAt = now();
+    latest.delete(key);
+    changed();
   }
 
-  function queue(key, reason) {
-    const trace = candidate(key, reason);
+  function candidate(key, reason, enqueue = false) {
+    const held = pending.get(key);
+    if (independentReasons.has(reason)) return held?.reason === reason ? held : add(key);
+    return (enqueue && latest.get(key)) || held || latest.get(key) || add(key);
+  }
+
+  function queue(key, reason, fromMessage = false) {
+    const trace = (fromMessage && latest.get(key)) || candidate(key, reason, true);
     if (!trace) return;
     replacePending(key, trace);
+    if (latest.get(key) === trace) latest.delete(key);
     trace.queuedAt ??= now();
     trace.reason = /^[A-Za-z]+(?::[A-Za-z]+)?$/.test(reason || '') ? reason : null;
     trace.status = 'queued';
     changed();
   }
 
+  function stopQueued(key, status) {
+    const trace = pending.get(key);
+    if (!trace || !['quiet_hours','paused','disabled'].includes(status)) return;
+    trace.status = status;
+    trace.endedAt = now();
+    pending.delete(key);
+    changed();
+  }
+
   function dispatch(key, reason) {
     const trace = candidate(key, reason);
     if (!trace) return;
-    replacePending(key, trace);
-    pending.delete(key);
+    if (pending.get(key) === trace) pending.delete(key);
+    if (latest.get(key) === trace) latest.delete(key);
     active.set(key, trace);
     trace.reason ??= /^[A-Za-z]+$/.test(reason || '') ? reason : null;
     trace.dispatchedAt = now();
@@ -88,12 +106,27 @@ export function createMessageDiagnostics({file,now=Date.now,maxTraces=200}={}) {
     changed();
   }
   function model(key){const t=active.get(key);if(t){t.modelAt??=now();t.status='model';changed();}}
-  function sendStart(key){const t=active.get(key);if(t&&!t.sentAt&&!t.error){t.sendStartedAt??=now();changed();}}
-  function sent(key){const t=active.get(key);if(t){if(t.error){t.notificationSentAt=now();changed();return;}if(t.endedAt&&t.sentAt)return;t.sentAt??=now();t.status='replied';t.sentCount=(t.sentCount||0)+1;changed();}}
-  function fail(key,error){const t=active.get(key)||pending.get(key);if(t){Object.assign(t,{error:classifyOperationalError(error),status:'error',endedAt:now()});changed();}}
-  function block(key,reason){const t=pending.get(key)||add(key);if(t){pending.delete(key);t.status='blocked';t.error={code:labels[reason]?reason:'unknown',message:labels[reason]||labels.unknown};t.endedAt=now();changed();}}
+  function sendStart(key,t=active.get(key)){if(t&&!t.sentAt&&!t.error){t.sendStartedAt??=now();changed();}}
+  function sent(key,t=active.get(key)){if(t){if(t.error&&t.failureStage!=='qq_send'){t.notificationSentAt=now();changed();return;}t.sentAt??=now();if(!t.error)t.status='replied';changed();}}
+  function fail(key,error,stage='model',t=active.get(key)){if(t&&!t.error){Object.assign(t,{error:classifyOperationalError(error),failureStage:stage,status:'error',endedAt:now()});changed();}}
+  function trackSend(key) {
+    const trace = active.get(key);
+    return async send => {
+      if (!trace) return send();
+      sendStart(key, trace);
+      try {
+        const result = await send();
+        sent(key, trace);
+        return result;
+      } catch (error) {
+        fail(key, error, 'qq_send', trace);
+        throw error;
+      }
+    };
+  }
+  function block(key,reason,wakeReason){const t=candidate(key,wakeReason);if(t){if(pending.get(key)===t)pending.delete(key);if(latest.get(key)===t)latest.delete(key);t.status='blocked';t.error={code:labels[reason]?reason:'unknown',message:labels[reason]||labels.unknown};t.endedAt=now();changed();}}
   function end(key,reason){const t=active.get(key);if(!t)return;t.endedAt=now();
-    if(reason?.kind==='error')fail(key,reason.error);else if(!t.sentAt)t.status=reason?.kind==='completed'?'observed':'interrupted';changed();
+    if(reason?.kind==='error')fail(key,reason.error);else if(!t.sentAt&&!t.error)t.status=reason?.kind==='completed'?'observed':'interrupted';changed();
   }
   function service(scope,ok,error){if(!['qq','dsh_rpc','dsh_events','bridge'].includes(scope))return;
     const before=services[scope];const detail=ok?null:classifyOperationalError(error);services[scope]={ok:ok===true,checkedAt:now(),error:detail};
@@ -104,6 +137,6 @@ export function createMessageDiagnostics({file,now=Date.now,maxTraces=200}={}) {
   function snapshot(){return {generatedAt:now(),since:traces[0]?.receivedAt??null,services:structuredClone(services),incidents:structuredClone(incidents).reverse(),
     traces:traces.slice(-maxTraces).reverse().map(t=>({...structuredClone(t),queueMs:duration(t.queuedAt,t.dispatchedAt),dispatchMs:duration(t.dispatchedAt,t.modelAt),
       modelMs:duration(t.modelAt,t.sendStartedAt??t.sentAt),sendMs:duration(t.sendStartedAt,t.sentAt),totalMs:independentReasons.has(t.reason)?null:duration(t.receivedAt,t.sentAt)})),
-    note:'从本次更新起记录阶段元数据；未触发回复的来信显示已收到，缺失事件不推算耗时。发送回执表示网关接受，不代表对方已读。'};}
-  return {receive,queue,dispatch,model,sendStart,sent,fail,block,end,service,snapshot,flush};
+    note:'仅保留最近的处理记录。历史消息可能缺少决策原因；发送回执表示 QQ 网关已接受。'};}
+  return {receive,decision,queue,stopQueued,dispatch,model,sendStart,sent,trackSend,fail,block,end,service,snapshot,flush};
 }

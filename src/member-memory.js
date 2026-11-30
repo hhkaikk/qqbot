@@ -91,14 +91,18 @@ export function resolveMember(st, { target, userId, allowLegacy = false } = {}) 
   return { key: `qq:${userId2}`, userId: userId2, displayName: profile.displayName, aliases: profile.aliases || [] };
 }
 
-export function appendMemberImpression(st, content, extra = {}) {
+export function appendMemberImpression(st, content, extra = {}, source = null) {
   const who = resolveMember(st, extra);
   st.memberImpressions ||= Object.create(null);
   const old = st.memberImpressions[who.key] || {};
   if (own(st.memberImpressions,who.key) && memberQQ(old.userId) !== who.userId) fail('稳定键被未绑定旧记录占用，请先保留并重命名旧记录',409);
+  const trait = String(content).slice(0,50);
+  const traits = [...new Set([...(old.traits || []), trait])].slice(-20);
+  const traitSources = (old.traitSources || []).filter(s => traits.includes(s.trait) && (!source || s.trait !== trait));
+  if (source) traitSources.push({trait, source});
   st.memberImpressions[who.key] = { ...old, userId: who.userId, displayName: who.displayName,
     aliases: aliasesOf(old.aliases || [], who.aliases),
-    traits: [...new Set([...(old.traits || []), String(content).slice(0,50)])].slice(-20),
+    traits, traitSources,
     interactionCount: (Number(old.interactionCount) || 0) + 1, lastSeenAt: Date.now() };
   trimMemberImpressions(st);
 }
@@ -122,6 +126,7 @@ export function editMemberImpression(st, target, newContent, extra = {}) {
   const label = extra.target === undefined ? '' : safeName(extra.target);
   if (label && blocked(label)) fail('非法的群友名字');
   if (newContent !== undefined) entry.traits = String(newContent).split(/[,，、]/).map(x=>x.trim().slice(0,50)).filter(Boolean).slice(0,20);
+  if (entry.traitSources) entry.traitSources = entry.traitSources.filter(s => entry.traits.includes(s.trait));
   if (extra.interactionCount !== undefined) entry.interactionCount = Math.max(0,Number(extra.interactionCount)||0);
   if (next.userId) Object.assign(entry, { userId: next.userId, displayName: label && label !== who.key ? label : next.displayName,
     aliases: aliasesOf(entry.aliases || [], next.aliases, label && label !== who.key ? label : []) });

@@ -30,6 +30,8 @@ import * as diagnosticsModule from '../src/message-diagnostics.js';
 import * as operationsRoutes from '../src/operations-routes.js';
 import * as managementRoutes from '../src/management-routes.js';
 import * as economy from '../src/social-economy.js';
+import * as groupCommands from '../src/group-commands.js';
+import * as groupWatch from '../src/group-watch.js';
 import * as activityPolicy from '../src/activity-policy.js';
 import * as offlinePrompts from '../src/offline-prompts.js';
 import * as onebotHttp from '../src/onebot-http.js';
@@ -39,6 +41,7 @@ import * as tokenLedger from '../src/token-ledger.js';
 import * as voiceLib from '../src/send-voice-lib.js';
 import * as presetPrompt from '../src/preset-prompt.js';
 import * as roleCard from '../src/role-card.js';
+import * as memorySources from '../src/memory-source.js';
 import * as memberMemory from '../src/member-memory.js';
 import * as messageRelationsModule from '../src/message-relations.js';
 import * as stateAcl from '../src/state-acl.mjs';
@@ -183,8 +186,9 @@ export async function bridgeHarness({ config = {}, savedState, files = {}, globa
     SnowLumaWebSocketClient: FakeBot, text: (s) => s,
     discoverDshLaunchToken: () => '', unwrap, createTurnCollector,
     ...markdown, ...sensitive, ...wait, ...safeFetch, ...forward, ...slang, ...sticker, ...stickerGateway,
-    ...modelPrices, ...tokenLedger, ...voiceLib, ...stateAcl, ...presetPrompt, ...roleCard, ...memberMemory, ...messageRelationsModule, ...serverStatus, ...serviceHealth, ...gatewayRecoveryStatus, ...dashboardModule, ...economy, ...onebotHttp, ...tokenRoutes, ...speechInputModule, ...speechOutputModule, ...siliconflowSpeech, ...speechProviderAdmin, ...speechQuality,
+    ...modelPrices, ...tokenLedger, ...voiceLib, ...stateAcl, ...presetPrompt, ...roleCard, ...memberMemory, ...memorySources, ...messageRelationsModule, ...serverStatus, ...serviceHealth, ...gatewayRecoveryStatus, ...dashboardModule, ...economy, ...onebotHttp, ...tokenRoutes, ...speechInputModule, ...speechOutputModule, ...siliconflowSpeech, ...speechProviderAdmin, ...speechQuality,
     ...spendGuardModule, ...diagnosticsModule, ...operationsRoutes, ...managementRoutes, ...activityPolicy, ...offlinePrompts,
+    ...groupCommands, ...groupWatch,
     // ACL 收紧会 spawn icacls 去改**真实**文件系统；测试不该做这件事（同理见下面的
     // cleanupTemp / processAudioVolume 桩）。桩成成功，让 hardenStateDirAcl 走正常分支。
     hardenDir: () => ({ ok: true, detail: 'stub' }),

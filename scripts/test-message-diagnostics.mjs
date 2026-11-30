@@ -45,10 +45,23 @@ test('合批替换旧排队记录后重启，不制造虚假中断', () => {
  try {
   const d=createMessageDiagnostics({file,now:()=>1000});d.receive('group:1','1');d.queue('group:1','followup');d.receive('group:1','2');d.queue('group:1','atMention');d.flush();
   const reopened=createMessageDiagnostics({file});const traces=reopened.snapshot().traces;
-  assert.equal(traces.find(x=>x.messageId==='1').status,'received');
-  assert.equal(traces.find(x=>x.messageId==='1').queuedAt,null);
+  assert.equal(traces.find(x=>x.messageId==='1').status,'merged');
+  assert.equal(traces.find(x=>x.messageId==='1').queuedAt,1000);
   assert.equal(traces.find(x=>x.messageId==='2').status,'interrupted');
  } finally {fs.rmSync(dir,{recursive:true,force:true});}
+});
+
+test('未触发的闲聊不会抢走前一条排队消息的回复，发送故障保留真实阶段',async()=>{
+ const d=createMessageDiagnostics(),key='group:1';
+ d.receive(key,'1');d.queue(key,'atMention');d.receive(key,'2');d.decision(key,'not_triggered');
+ d.dispatch(key,'atMention');d.model(key);
+ const send=d.trackSend(key);
+ await assert.rejects(send(async()=>{throw Error('fetch failed secret');}));
+ d.end(key,{kind:'completed'});
+ const traces=d.snapshot().traces, focus=traces.find(t=>t.messageId==='1');
+ assert.equal(focus.status,'error');assert.equal(focus.failureStage,'qq_send');assert.equal(focus.error.code,'network');
+ assert.equal(traces.find(t=>t.messageId==='2').status,'not_triggered');
+ assert.ok(!JSON.stringify(traces).includes('secret'));
 });
 test('工具 JSON 错误有独立且不泄露参数的分类', () => {
  assert.deepEqual(classifyOperationalError('DeepSeek Messages stream: tool input is invalid JSON secret'),{code:'tool_json',message:'模型工具参数格式错误'});

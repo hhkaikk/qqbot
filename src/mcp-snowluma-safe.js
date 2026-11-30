@@ -883,6 +883,7 @@ server.tool(
     key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
     token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
     category: z.enum(['activeTopic', 'pendingThought', 'memberImpression']).describe('记忆类别'),
+    sourceMessageId: z.string().optional().describe('有依据时填写当前会话内原话的 messageId。成员印象须用该成员自己的消息，不确定时留空。'),
     content: z.string().describe('记忆内容，例如话题、想说的话、对某人的印象标签'),
     extra: z.object({
       userId: z.string().optional().describe('memberImpression 的稳定 QQ 号，必须来自本会话消息/活跃成员的 userId，优先填写；不要根据昵称猜 QQ'),
@@ -893,11 +894,11 @@ server.tool(
       expiresAtMs: z.number().optional().describe('pendingThought 过期毫秒数，默认 2 小时')
     }).optional().describe('附加信息')
   },
-  async ({ key, token, category, content, extra }) => {
+  async ({ key, token, category, content, extra, sourceMessageId }) => {
     try {
       const data = await agentApi('/api/socialV2/memory-append', {
         method: 'POST',
-        body: JSON.stringify({ key, category, content, extra: extra || {} }),
+        body: JSON.stringify({ key, category, content, extra: extra || {}, sourceMessageId }),
         headers: { 'x-agent-token': token }
       });
       return { content: [{ type: 'text', text: serializeModelData(data) }] };

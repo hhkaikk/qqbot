@@ -14,13 +14,19 @@ export function dashboardText(value, max = 1000, redact = x => x) {
 }
 const text = (value, max, options) => dashboardText(value, max, options?.redact);
 
+function sourceView(source, options) {
+  if (!source?.text || !time(source.time) || !source.messageId || !/^[1-9]\d{0,19}$/.test(source.userId)) return null;
+  return {messageId:text(source.messageId,64,options), userId:String(source.userId), sender:text(source.sender,80,options),
+    text:text(source.text,200,options), time:source.time};
+}
 function memories(st, options) {
   const now = options.now ?? Date.now();
   return {
-    topics: rows(st.activeTopics).slice(-50).filter(x => x?.text).map(x => ({text:text(x.text,1500,options),pendingQuestion:typeof x.pendingQuestion === 'string' ? text(x.pendingQuestion,500,options) : '',lastMentionAt:time(x.lastMentionAt)})),
-    thoughts: rows(st.pendingThoughts).filter(x => x?.text && (!x.expiresAt || x.expiresAt > now)).slice(-50).map(x => ({text:text(x.text,1500,options),motivation:text(x.motivation,500,options),expiresAt:time(x.expiresAt)})),
+    topics: rows(st.activeTopics).slice(-50).filter(x => x?.text).map(x => ({source:sourceView(x.source,options),text:text(x.text,1500,options),pendingQuestion:typeof x.pendingQuestion === 'string' ? text(x.pendingQuestion,500,options) : '',lastMentionAt:time(x.lastMentionAt)})),
+    thoughts: rows(st.pendingThoughts).filter(x => x?.text && (!x.expiresAt || x.expiresAt > now)).slice(-50).map(x => ({source:sourceView(x.source,options),text:text(x.text,1500,options),motivation:text(x.motivation,500,options),expiresAt:time(x.expiresAt)})),
     people: Object.entries(st.memberImpressions || {}).filter(([k,v]) => !['__proto__','prototype','constructor'].includes(k) && v && typeof v === 'object').slice(-100).map(([key,v]) => ({
       id:/^[1-9]\d{0,19}$/.test(String(v.userId ?? '')) ? String(v.userId) : null,
+      traitSources:rows(v.traits).slice(-20).map(trait => sourceView(rows(v.traitSources).find(s => s.trait === trait)?.source,options)),
       name:text(v.displayName || key,80,options),traits:rows(v.traits).slice(-20).map(x => text(x,150,options)),interactionCount:number(v.interactionCount),
     })),
   };
@@ -62,7 +68,7 @@ export function buildDashboardOverview({config = {},conversations,upstream,recov
     recent.push(...view.messages.slice(-8).map(m => ({...m,key})));
   }
   details.sort((a,b) => (b.lastActivityAt || 0)-(a.lastActivityAt || 0));
-  const messageEvents = recent.filter(m => m.time).map(m => ({type:m.isSelf ? 'reply' : 'message',key:m.key,time:m.time,text:`${m.sender}：${m.text}`}));
+  const messageEvents = recent.filter(m => m.time).map(m => ({type:m.isSelf ? 'reply' : 'message',key:m.key,messageId:m.messageId,time:m.time,text:`${m.sender}：${m.text}`}));
   // 原日志仅有时分秒，没有可靠日期。明确保留原始时钟与时区，不推算日期。
   const logs = String(activity).split('\n').filter(Boolean).slice(-50).reverse().map(line => {
     const match = /^\[(\d{2}:\d{2}:\d{2})\]\s*(.*)$/.exec(line);

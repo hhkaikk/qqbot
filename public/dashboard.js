@@ -29,7 +29,7 @@
   function stopPolling(){clearInterval(state.poll);state.poll=null;}
   function startPolling(){stopPolling();if(state.connected&&!document.hidden)state.poll=setInterval(refresh,10000);}
   function lock(message=''){
-    stopPolling();state.epoch++;state.token='';state.connected=false;state.overview=null;state.detail=null;state.series=null;state.operations=null;state.budgetDirty=false;state.budgetSaving=false;state.budgetDrafts={};state.chatSignature='';state.refreshing=false;
+    stopPolling();state.epoch++;state.token='';state.connected=false;state.overview=null;state.detail=null;state.series=null;state.operations=null;state.budgetDirty=false;state.budgetSaving=false;state.budgetDrafts={};state.chatSignature='';state.memorySignature='';state.refreshing=false;
     for(const key of ['consoleToken','dashboardAccess'])storage.remove(key);
     for(const id of ['conversationList','chatMessages','memoryGrid','usageRows','activityList','recentChats','recentActivity','overviewChart','usageChart','botMeta','serviceList','budgetAlerts','todayConversationCosts','diagnosticTraces','diagnosticIncidents'])$(id).replaceChildren();
     $('budgetSave').disabled=true;$('budgetDaily').value='';$('budgetConversationLimit').value='';
@@ -102,7 +102,7 @@
     if(state.selectedKey)select.value=state.selectedKey;
   }
   async function selectConversation(key,view=state.view){
-    if(key!==state.selectedKey){state.selectedKey=key;state.detail=null;state.chatSignature='';empty($('chatMessages'),'正在读取会话…','');empty($('memoryGrid'),'正在读取记忆…','','memory');}
+    if(key!==state.selectedKey){state.selectedKey=key;state.detail=null;state.chatSignature='';state.memorySignature='';empty($('chatMessages'),'正在读取会话…','');empty($('memoryGrid'),'正在读取记忆…','','memory');}
     renderConversations();renderMemorySelector();if(state.view!==view)setView(view);else await loadDetail().catch(handleError);
   }
   async function loadDetail(){
@@ -126,19 +126,32 @@
       if(m.replyTo&&(m.replyTo.text||m.replyTo.sender))body.append(el('div','quote',`${m.replyTo.sender||'引用消息'}：${m.replyTo.text||''}`));
       body.append(el('p','',m.text||'[附件消息]'));if(m.tail)body.append(el('div','quote',`长消息末尾预览：${m.tail}`));
       if(m.mediaKinds.length){const tags=el('div','media-tags');const types={image:'图片',record:'语音',face:'表情',video:'视频',file:'文件',forward:'合并转发',attachment:'附件'};tags.append(...m.mediaKinds.map(x=>el('span','',types[x]||'附件')));body.append(tags);}
+      if (!m.isSelf) body.append(messageDiagnosis(d.key, m.messageId));
       message.append(avatar,body);return message;
     }));parent.scrollTop=nearBottom?parent.scrollHeight:previousTop;
   }
+  function memorySource(source, trait) {
+    const title = trait ? trait + ' · ' : '';
+    if (!source) return el('span','memory-source-missing',title + '来源未记录');
+    const details = el('details','memory-source');
+    details.append(el('summary','',title + '查看原话'),
+      el('p','',source.text),el('p','',source.sender + '（QQ ' + source.userId + '） · ' + when(source.time,true) + ' · 消息 ' + source.messageId));
+    return details;
+  }
   function renderMemories(){
     const d=state.detail;if(!d)return;const memories=d.memories;const types={people:['人物印象','person'],topics:['当前话题','topic'],thoughts:['待办与想法','thought']};const needle=$('memorySearch').value.trim().toLowerCase();const cards=[];
+    const signature=JSON.stringify([d.key,needle,state.category,memories]);
+    if(state.memorySignature===signature)return;
+    state.memorySignature=signature;
     for(const [type,list] of Object.entries(memories)){
       if(state.category!=='all'&&state.category!==type)continue;
       for(const item of list){if(needle&&!JSON.stringify(item).toLowerCase().includes(needle))continue;
         const card=el('article',`card memory-card ${types[type][1]}`);card.append(el('span','memory-type',types[type][0]));
         if(type==='people'){
-          card.append(el('h3','',item.name));if(item.id)card.append(el('p','',`QQ ${item.id}`));const traits=el('div','traits');traits.append(...item.traits.map(x=>el('span','',x)));card.append(traits,el('small','',good(item.interactionCount)?`${exact(item.interactionCount)} 次已记录互动`:'互动次数未记录'));
+          card.append(el('h3','',item.name));if(item.id)card.append(el('p','',`QQ ${item.id}`));const traits=el('div','memory-sources');traits.append(...item.traits.map((x,i)=>memorySource(item.traitSources?.[i],x)));card.append(traits,el('small','',good(item.interactionCount)?`${exact(item.interactionCount)} 次已记录互动`:'互动次数未记录'));
         }else{
           card.append(el('h3','',item.text));if(item.pendingQuestion)card.append(el('p','',`待跟进：${item.pendingQuestion}`));if(item.motivation)card.append(el('p','',item.motivation));
+          card.append(memorySource(item.source));
           card.append(el('small','',type==='topics'?(item.lastMentionAt?`最后提及 ${when(item.lastMentionAt,true)}`:'提及时间未记录'):(item.expiresAt?`有效至 ${when(item.expiresAt,true)}`:'未设置过期时间')));
         }
         cards.push(card);
@@ -179,12 +192,43 @@
     if(!events.length){empty(parent,'暂时没有活动记录','这里只展示已经发生并被保留的活动。','activity');return;}
     parent.replaceChildren(...events.map(e=>{
       const row=el('article',`event ${e.type}`);const header=el('div','event-head');header.append(el('strong','',e.type==='system'?'系统日志':e.type==='reply'?`大肥鱼回复 · ${label(e.key)}`:`收到消息 · ${label(e.key)}`));
-      header.append(el('time','',e.time?(compactView?ago(e.time):when(e.time,true)):(e.clock?`${e.clock} · ${e.timeZone||'原始时钟'}`:'日期未记录')));row.append(header,el('p','',e.text));return row;
+      header.append(el('time','',e.time?(compactView?ago(e.time):when(e.time,true)):(e.clock?`${e.clock} · ${e.timeZone||'原始时钟'}`:'日期未记录')));row.append(header,el('p','',e.text));
+      if (e.type === 'message') row.append(messageDiagnosis(e.key, e.messageId));
+      return row;
     }));
   }
   function renderActivity(previewOnly=false){
     const d=state.overview;if(!d)return;renderEvents($('recentActivity'),d.activity.slice(0,4),true);if(previewOnly&&state.view!=='activity')return;
     const system=state.activity==='system';setText('activityHint',system?'旧日志只保留时分秒，以下展示服务端原始时钟与时区，不推算日期。':'按真实消息时间排序，北京时间显示。');renderEvents($('activityList'),system?d.systemActivity:d.activity,false);
+  }
+  const traceStates = {
+    received:'已收到，后续处理原因未记录', queued:'已触发回复，正在排队', dispatching:'正在投递模型',
+    model:'模型与工具处理中', replied:'网关已接受回复', observed:'本轮已结束，未记录 QQ 回复回执',
+    blocked:'自动聊天被费用保护策略暂缓', interrupted:'处理被中断',
+    quiet_hours:'工作日安静时段，当前群聊唤醒被拦截', not_triggered:'这条消息未触发自动回复',
+    merged:'已与同一会话的其他唤醒合并，没有单独投递', paused:'当时已暂停回复或开启静默模式',
+    disabled:'二代自动回复当时已关闭', error:'处理失败，阶段未记录',
+  };
+  function traceResult(trace) {
+    if (trace.status === 'error' && trace.failureStage === 'qq_send') {
+      return trace.sentAt ? '部分回复已送达网关，另有发送失败' : 'QQ 发送失败';
+    }
+    if (trace.status === 'error' && trace.failureStage === 'model') return '模型投递或处理失败';
+    return traceStates[trace.status] || '处理原因未记录';
+  }
+  function messageDiagnosis(key, messageId) {
+    const details=el('details','message-diagnosis');
+    const summary=el('summary','','查看回复原因'), result=el('p');
+    details.append(summary,result);
+    details.addEventListener('toggle',()=>{
+      if (!details.open) return;
+      const data=state.operations;
+      const trace=messageId && data?.diagnostics?.traces.find(t=>t.key===key && t.messageId===String(messageId));
+      result.textContent=trace
+        ? [traceResult(trace),trace.error?.message,data.stale?'上次刷新记录':null].filter(Boolean).join(' · ')
+        : data?'没有这条消息的诊断记录，原因未知。':'诊断数据暂不可用。';
+    });
+    return details;
   }
   function renderOperations(){
     const data=state.operations,b=data?.budget;
@@ -210,9 +254,8 @@
     }
     $('budgetSave').disabled=!!data.stale||!!state.budgetSaving;
     const d=data.diagnostics;setText('diagnosticNote',d.note);
-    const names={received:'已收到，尚未触发回复',queued:'正在排队',dispatching:'正在投递模型',model:'模型与工具处理中',replied:'网关已接受回复',observed:'已处理，本轮未发言',error:'处理失败',blocked:'自动聊天被保护策略暂缓',interrupted:'处理被中断'};
     const ms=v=>good(v)?(v<1000?`${Math.round(v)}ms`:`${(v/1000).toFixed(1)}s`):'—';
-    $('diagnosticTraces').replaceChildren(...d.traces.slice(0,30).map(t=>{const row=el('article','trace-row');const head=el('div','trace-head');head.append(el('strong','',label(t.key)),el('time','',when(t.receivedAt||t.dispatchedAt||t.endedAt,true)));row.append(head,el('p','trace-status',names[t.status]||'状态未知'));
+    $('diagnosticTraces').replaceChildren(...d.traces.slice(0,30).map(t=>{const row=el('article','trace-row');const head=el('div','trace-head');head.append(el('strong','',label(t.key)),el('time','',when(t.receivedAt||t.dispatchedAt||t.endedAt,true)));row.append(head,el('p','trace-status',traceResult(t)));
       row.append(el('small','',`${t.messageId?`消息 ${t.messageId}`:'自动唤醒'}${t.reason?` · ${t.reason}`:''}`));
       const metrics=el('div','trace-metrics');for(const [title,value] of [['排队',t.queueMs],['模型/工具',t.modelMs],['发送',t.sendMs],['总耗时',t.totalMs]]){const cell=el('span');cell.append(el('small','',title),el('b','',ms(value)));metrics.append(cell);}row.append(metrics);if(t.error)row.append(el('p','trace-error',t.error.message));return row;}));
     if(!d.traces.length)empty($('diagnosticTraces'),'暂时没有处理轨迹','新消息到来后，记录实际处理阶段。');

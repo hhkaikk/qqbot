@@ -125,3 +125,30 @@ test('桥接真实加载、落盘、再加载保留迁移结果与引用关系',
   assert.equal(st.recentMessages.at(-1).threadId,'msg:100');
  }finally{await second.close();}
 });
+
+test('记忆的出处来自当前会话原话，成员须是原作者，修改内容后旧引用失效',()=>fixture(async({h,key,st,request})=>{
+ const {formatMemorySourceReply}=await import('../src/memory-source.js');
+ const {projectDashboardConversation}=await import('../src/dashboard.js');
+ const append=(messageKey,id,user,body)=>h.appendSocialV2Message(messageKey,'同名',body,body,false,false,id,[],user,[],false,{originalMessage:[{type:'reply',data:{id:'previous'}},{type:'text',data:{text:body}}],eventTime:1700000000});
+ append(key,'100','123','周末我去下棋');append(key,'101','789','周末去唱歌');append('group:888','102','123','另一会话');
+ const add=(content,id,userId='123')=>request('memory-append',{category:'memberImpression',content,sourceMessageId:id,extra:{userId,source:{text:'伪造原话'}}});
+ for(const id of ['101','102','unknown']) assert.equal((await add('下棋',id)).status,400);
+ assert.equal((await add('下棋','100')).status,200);assert.equal((await add('旧记录')).status,200);
+ const source=st.memberImpressions['qq:123'].traitSources[0].source;
+ assert.deepEqual({...source},{messageId:'100',sender:'同名',userId:'123',text:'周末我去下棋',time:1700000000000});
+ st.recentMessages.length=0;
+ assert.match(formatMemorySourceReply(st,'','听说你周末要下棋'),/周末我去下棋/);
+ assert.match(formatMemorySourceReply(st,'','去了哪里'),/没匹配/);
+ assert.match(formatMemorySourceReply(st,'旧记录'),/没有可核验/);
+ const view=projectDashboardConversation(key,st).memories.people[0];assert.equal(view.traitSources[0].messageId,'100');assert.equal(view.traitSources[1],null);
+ await request('memory-update',{category:'memberImpression',target:'qq:123',newContent:'喜欢露营'});
+ assert.match(formatMemorySourceReply(st,'露营'),/没有可核验/);
+ append(key,'103','123','周日夜跑');
+ for(const category of ['activeTopic','pendingThought']){
+  assert.equal((await request('memory-append',{category,content:'周日夜跑'})).status,200);
+  const list=category==='activeTopic'?st.activeTopics:st.pendingThoughts;
+  assert.equal(list[0].source.messageId,'103');
+  assert.equal((await request('memory-update',{category,oldContent:'周日夜跑',newContent:'周一夜跑'})).status,200);
+  assert.equal(list[0].source,undefined);
+ }
+}));
