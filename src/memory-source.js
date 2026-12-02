@@ -6,9 +6,17 @@ const normalize = value => String(value ?? '').trim().toLowerCase();
 // Only an actual text segment can become a quotation. Media labels, transcriptions
 // and the contents of a replied-to message belong to other inputs.
 export function sourceTextSegment(message) {
-  if (typeof message === 'string') return message.includes('[CQ:') ? '' : message.trim().slice(0, 200);
-  if (!Array.isArray(message)) return '';
-  const texts = message.filter(s => s?.type === 'text' && typeof s.data?.text === 'string').map(s => s.data.text.trim());
+  let texts;
+  if (typeof message === 'string') {
+    if (!message.includes('[CQ:')) return message.trim().slice(0, 200);
+    // 先分出 CQ 参数，再解码文字，避免把附件名或转义后的方括号误作消息段。
+    texts = message.split(/\[CQ:[^\]]*(?:\]|$)/).map(text =>
+      text.trim().replaceAll('&#91;', '[').replaceAll('&#93;', ']').replaceAll('&amp;', '&'));
+  } else if (Array.isArray(message)) {
+    texts = message.filter(s => s?.type === 'text' && typeof s.data?.text === 'string').map(s => s.data.text.trim());
+  } else {
+    return '';
+  }
   return texts.reduce((best, text) => text.length > best.length ? text : best, '').slice(0, 200);
 }
 

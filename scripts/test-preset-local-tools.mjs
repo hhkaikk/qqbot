@@ -195,14 +195,20 @@ test('守卫导出的名单与本测试的清单一致（防两份名单各自�
   }
 });
 
-test('守卫名单里的每个名字都是 DSH 真实注册的工具（防拼错假名静默失效）', async () => {
+test('守卫名单里的每个名字都是 DSH 真实注册的工具（防拼错假名静默失效）', async (t) => {
   // 为什么必须测：`tools.restrict()` 对未知名字会**抛错**，而守卫逐个 try/catch
   // 只打日志 ⇒ 拼错的名字 = **静默 no-op**。这正是本名单初版的真实缺陷：
   // pwsh_persistent / bash_persistent / cordis / goal_write / goal_read 五个假名
   // 让整批限制悄悄少生效，而套件当时全绿。
-  const dshNames = collectDshToolNames();
+  let dshNames;
+  try {
+    dshNames = collectDshToolNames();
+  } catch (error) {
+    if (!error.message.startsWith('无法定位 DSH 安装目录下的 node_modules')) throw error;
+    dshNames = null;
+  }
   if (dshNames === null) {
-    console.log('  ⏭  跳过：未找到 DSH 工具包（设 DSH_TOOL_PACKAGES 指向 @deepseek-ai 目录即可启用）');
+    t.skip('未找到 DSH 工具包，可用 DSH_TOOL_PACKAGES 指向 @deepseek-ai 目录');
     return;
   }
   for (const id of SIMULATION_PRESETS) {
@@ -243,7 +249,7 @@ test('守卫仍放行 QQ MCP 命名空间与无害模型侧工具', async () => 
   }
 });
 
-test('封闭 agent 的预设在创建后必须与仿真 preset 明确区分', () => {
+test('封闭 agent 的预设在创建后必须与仿真 preset 明确区分', (t) => {
   // qsh-closed 由 ADR 0003 定义为**故意**拥有完整本地工具面：它的守卫只负责
   // "哪些 QQ 动作可见"，不负责"本地工具权限边界"。
   //
@@ -252,8 +258,7 @@ test('封闭 agent 的预设在创建后必须与仿真 preset 明确区分', ()
   // 现在改为显式记录"尚未创建"，并且一旦创建就执行真实断言。
   const present = CLOSED_AGENT_PRESETS.filter((id) => fs.existsSync(path.join(PRESETS_DIR, id)));
   if (present.length === 0) {
-    // 不是失败，但必须让人看见"这条闸门还没被真正覆盖"。
-    console.log('  ⏭  qsh-closed 尚未创建（ADR 0003 待落地）；此项覆盖暂为空，不是通过。');
+    t.skip('qsh-closed 预设尚未创建（ADR 0003）');
     return;
   }
   for (const id of present) {

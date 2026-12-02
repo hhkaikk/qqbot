@@ -7,13 +7,14 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const tests = [
   'test-audit-bridge.mjs', 'test-audit-protocol.mjs', 'test-audit-protocol-helpers.mjs',
   'test-audit-security.mjs', 'test-audit-security-mcp.mjs',
-  'test-audit-setup.mjs', 'test-audit-setup-guards.mjs',
+  'test-audit-setup.mjs', 'test-audit-setup-guards.mjs', 'test-audit-summary.mjs',
+  'test-check-env.mjs', 'test-group-commands.mjs', 'test-group-watch.mjs', 'test-activity-schedule.mjs',
   // DSH 会话队列（inbox 投影）解析：0.2.0 把队列从 control baseline 的
   // `value.queues[<id>]` 挪进了 `value.projections[<id>].values.inbox`。
   // 认错形状的后果不是"少清几条"，而是**每一次退役会话都抛错**、旧任务继续跑，
   // 且只留下一行日志 —— 必须有登记期断言钉住（活 DSH 侧的实测见
   // scripts/test-dsh-session-retire.mjs）。
-  'test-dsh-inbox-projection.mjs',
+  'test-dsh-inbox-projection.mjs', 'test-offline-prompts.mjs',
   'test-md-to-plain.mjs', 'test-slang-learn.mjs', 'test-mux-reconnect.mjs', 'test-mux-handshake.mjs', 'test-event-readiness.mjs',
   'test-token-economy.mjs', 'test-qq-model-view.mjs', 'test-qq-preset-contract.mjs', 'test-speaker-identity.mjs', 'test-conversation-coherence.mjs', 'test-member-memory.mjs', 'test-message-relations.mjs',
   'test-reply-wait.mjs', 'test-provider-error-recovery.mjs', 'test-preset-prompt.mjs', 'test-role-card.mjs',
@@ -36,6 +37,7 @@ const tests = [
   'test-v2-initial-prompt.mjs',
   // 令牌账本 / 价目表 与 体检修复回归（纯函数，无外部依赖）
   'test-token-usage.mjs', 'test-chat-context-budget.mjs', 'test-token-replay-identity.mjs', 'test-hardening.mjs',
+  'test-spend-guard.mjs', 'test-operations-ledger.mjs', 'test-operations-bridge.mjs',
   // 语音发送（纯函数 + 端点存在性；真发语音只在 --live 或 CLI 里做）
   'test-voice.mjs',
   'test-speech-input.mjs', 'test-speech-output.mjs', 'test-speech-bridge.mjs',
@@ -44,7 +46,7 @@ const tests = [
   'test-gateway-account-setup.mjs', 'test-gateway-health-exit.mjs',
   'test-gateway-recovery.mjs',
   'test-gateway-recovery-status.mjs',
-  'test-dashboard.mjs', 'test-dashboard-routes.mjs', 'test-dashboard-client.mjs',
+  'test-dashboard.mjs', 'test-dashboard-routes.mjs', 'test-dashboard-client.mjs', 'test-message-diagnostics.mjs',
   // 管理配置拆分：独立接口与真实 HTTP 权限/持久化/模型热更新回归。
   'test-management-module.mjs', 'test-management-routes.mjs',
   'test-napcat-offline-diagnostics.mjs',
@@ -80,17 +82,37 @@ const tests = [
   //   · 客户端库版本不得低于 bot_status 出现的版本。
   'test-snowluma-upstream-health.mjs',
 ];
-let failed = 0;
-for (const test of tests) {
-  console.log(`\nRunning ${test}`);
-  const result = spawnSync(process.execPath, [path.join(root, 'scripts', test)], {
-    cwd: root, stdio: 'inherit', timeout: 60000,
-    env: { ...process.env, QQ_BRIDGE_TEST_LIVE: '0' },
-  });
-  if (result.status !== 0 || result.error) {
-    failed++;
-    console.error(`FAILED ${test}: ${result.error?.message || `exit ${result.status}`}`);
-  }
+export function skippedAuditLines(stdout) {
+  return stdout.split(/\r?\n/).filter(line =>
+    /^\s*ok \d+ .* # SKIP\b|^\s*⏭\s+跳过|^## .*（跳过：/.test(line));
 }
-console.log(`\nAudit suite: ${tests.length - failed}/${tests.length} scripts passed.`);
-process.exitCode = failed ? 1 : 0;
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const passed = [];
+  const failed = [];
+  const partial = [];
+  for (const test of tests) {
+    console.log(`\nRunning ${test}`);
+    const result = spawnSync(process.execPath, ['--test-reporter=tap', path.join(root, 'scripts', test)], {
+      cwd: root, encoding: 'utf8', timeout: 60000, maxBuffer: 16 * 1024 * 1024,
+      env: { ...process.env, QQ_BRIDGE_TEST_LIVE: '0' },
+    });
+    process.stdout.write(result.stdout ?? '');
+    process.stderr.write(result.stderr ?? '');
+    if (result.status !== 0 || result.error) {
+      failed.push(test);
+      console.error(`FAILED ${test}: ${result.error?.message || `exit ${result.status}`}`);
+      continue;
+    }
+    const skipped = skippedAuditLines(result.stdout ?? '');
+    if (skipped.length) partial.push({ test, skipped });
+    else passed.push(test);
+  }
+  console.log(`\n总审计（${tests.length} 个脚本）\n完整通过 ${passed.length}，失败 ${failed.length}，含跳过 ${partial.length}。`);
+  for (const test of failed) console.log(`失败  ${test}`);
+  for (const { test, skipped } of partial) {
+    console.log(`含跳过  ${test}（${skipped.length} 项或组）`);
+    for (const line of skipped) console.log(`  ${line.trim()}`);
+  }
+  process.exitCode = failed.length ? 1 : 0;
+}

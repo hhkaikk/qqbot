@@ -1,5 +1,6 @@
 // 固定状态指令的权限、真实指标口径与 PNG 输出；不连接生产 QQ。
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { test } from 'node:test';
 import { isServerStatusCommand, memoryFromMeminfo, cpuUsagePercent, diskFromStatfs,
   collectServerStatus, renderServerStatusSvg, renderServerStatusPng } from '../src/server-status.js';
@@ -63,17 +64,31 @@ test('缺失数据不会显示成零或声称服务在线，SVG 文本经过转�
   assert.ok(!svg.includes('undefined'));
 });
 
-test('采样并渲染出有效 PNG，不包含地址、凭据或进程列表', async () => {
+test('实机采样可读，SVG 不包含地址、凭据或进程列表', async () => {
   const sample = await collectServerStatus({ sampleMs: 100 });
   assert.ok(sample.sampledAt instanceof Date);
   assert.ok(sample.cpu.cores > 0);
   assert.ok(sample.cpu.percent === null || (sample.cpu.percent >= 0 && sample.cpu.percent <= 100));
-  const png = await renderServerStatusPng(snapshot);
+  const svg = renderServerStatusSvg(snapshot);
+  assert.ok(!/Bearer|127\.0\.0\.1|\/opt\/|command|hostname/i.test(svg));
+});
+
+test('用本机中文字体渲染有效 PNG', async (t) => {
+  const fontFile = process.env.QQBOT_STATUS_FONT || [
+    '/opt/qqbot/runtime/fonts/wqy-zenhei.ttc',
+    '/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc',
+    '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
+    'C:/Windows/Fonts/msyh.ttc',
+  ].find(existsSync);
+  if (!fontFile) {
+    t.skip('缺少中文字体，可设置 QQBOT_STATUS_FONT 指向字体文件');
+    return;
+  }
+  assert.ok(existsSync(fontFile), 'QQBOT_STATUS_FONT 指向的文件必须存在');
+  const png = await renderServerStatusPng(snapshot, { fontFile });
   assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
   assert.equal(png.readUInt32BE(16), 1000);
   assert.equal(png.readUInt32BE(20), 760);
-  const svg = renderServerStatusSvg(snapshot);
-  assert.ok(!/Bearer|127\.0\.0\.1|\/opt\/|command|hostname/i.test(svg));
 });
 
 async function fixture(run, overrides = {}) {

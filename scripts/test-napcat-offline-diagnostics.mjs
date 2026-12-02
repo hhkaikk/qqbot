@@ -6,7 +6,8 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {recordOffline} from '../deploy/napcat-offline-diagnostics.mjs';
 const fixture=()=>{const dir=fs.mkdtempSync(path.join(os.tmpdir(),'qq-native-diag-'));return {dir,read:()=>fs.readFileSync(path.join(dir,'qqbot-offline-events.jsonl'),'utf8').trim().split('\n').map(JSON.parse),close:()=>fs.rmSync(dir,{recursive:true,force:true})};};
-test('镜像首次启动补齐程序，保留挂载模块、配置与插件，再启动官方入口',{skip:process.platform==='win32'},()=>{
+test('镜像首次启动补齐程序，保留挂载模块、配置与插件，再启动官方入口',
+  {skip:process.platform === 'win32' ? '容器入口需要 Linux/POSIX 工具，当前为 Windows' : false},()=>{
  const h=fixture();try{
   const app=h.dir;fs.mkdirSync(path.join(app,'napcat/config'),{recursive:true});fs.mkdirSync(path.join(app,'napcat/plugins'));
   for(const [name,body] of [['napcat.mjs','patched'],['config/napcat.json','keep-config'],['plugins/user.txt','keep-plugin']])fs.writeFileSync(path.join(app,'napcat',name),body);

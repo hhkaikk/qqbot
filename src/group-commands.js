@@ -35,6 +35,18 @@ export function featureList({ group, owner, images, stickers, voiceIn, voiceOut,
 
 const stamp = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const recentRecaps = new WeakMap();
+
+function recapExcerpt(message) {
+  // 新记录中，空摘录表示消息没有可引用的正文。
+  if (Object.hasOwn(message, 'sourceExcerpt')) {
+    return typeof message.sourceExcerpt === 'string' ? message.sourceExcerpt.trim() : '';
+  }
+  // 旧记录只有渲染后的 plain，混有媒体标签或群名片时无法还原原话。
+  const plain = typeof message.plain === 'string' ? message.plain.trim() : '';
+  if (message.hasMedia || message.hasForward || /@|\[(?:CQ:|文件|表情|语音|图片|视频|引用|转发消息|拍一拍|卡片消息)/.test(plain)) return '';
+  return plain;
+}
+
 export function decisionRecap(recent, now = Date.now()) {
   const latest = recent.at(-1), first = recent.at(-100) || recent[0];
   const cached = recentRecaps.get(recent);
@@ -43,7 +55,7 @@ export function decisionRecap(recent, now = Date.now()) {
   let expires = now + 60000;
   const seen = new Set();
   for (const m of recent.slice(-100)) {
-    const line = String(m.sourceExcerpt || m.plain || '').trim();
+    const line = recapExcerpt(m);
     const time = m.sourceTime || m.time;
     if (m.isSelf || !m.messageId || seen.has(m.messageId) || !(time <= now && now - time < 7200000) || !line) continue;
     seen.add(m.messageId);

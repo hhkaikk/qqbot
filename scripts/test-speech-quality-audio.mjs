@@ -13,7 +13,8 @@ const rms=(buffer,start,end)=>{
  for(let i=Math.round(start*24000);i<Math.round(end*24000);i++){const x=buffer.readFloatLE(i*4);sum+=x*x;n++;}
  return Math.sqrt(sum/n);
 };
-test('真实ffmpeg：稳态沙沙声降低至少3dB，语音频带保持，输出无削波',{skip:!available},async()=>{
+test('真实ffmpeg：稳态沙沙声降低至少3dB，语音频带保持，输出无削波',
+  {skip:available ? false : '未找到可运行的 ffmpeg，可设置 FFMPEG_PATH'},async()=>{
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'speech-quality-dsp-'));
  const raw=path.join(root,'noisy.wav');let cleaned;
  const command=args=>{
